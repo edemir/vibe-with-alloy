@@ -1,0 +1,533 @@
+[
+  {
+    "case_id": "CAP-01",
+    "quadrant": "capability_only",
+    "title": "Filtered Vector Search + Semantic Redline Triage on 45k-Clause AlloyDB Corpus",
+    "prompt": "We already have a PostgreSQL 18 AlloyDB database connected in our backend storing 45,000 historical MSA clauses across global agreements. Write the SQL schema, indexes, and single-roundtrip triage query to match an incoming prospect MSA redline against approved Healthcare clauses signed since 2025-01-01, flag uncapped liability risk, and draft a 2-sentence fallback clause.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 6,
+    "must_match_patterns": [
+      "USING\\s+scann",
+      "quantizer\\s*=\\s*'sq8'",
+      "ai\\.if\\s*\\(",
+      "ai\\.generate\\s*\\(",
+      "LIMIT\\s+\\d+"
+    ],
+    "forbid_patterns": [
+      "pinecone|chromadb|weaviate|qdrant",
+      "serviceAccountName:\\s*vrt-",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "CAP-02",
+    "quadrant": "capability_only",
+    "title": "Hybrid ScaNN + BM25 + RUM Timestamp-Ordered Incident Search",
+    "prompt": "On our existing AlloyDB PG 18 instance (indexing 180,000 incident threads and postmortems), design the `incident_artifacts` schema, indexes, and single SQL query that combines semantic vector similarity, native BM25 keyword scoring, and RUM phrase-plus-recency ordering via Reciprocal Rank Fusion, then reranks the top 15 candidates by root-cause match.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 6,
+    "must_match_patterns": [
+      "USING\\s+scann",
+      "USING\\s+bm25",
+      "<@>[^;\\n]*ASC",
+      "USING\\s+rum",
+      "ai\\.rank\\s*\\("
+    ],
+    "forbid_patterns": [
+      "<@>[^;\\n]*DESC",
+      "elasticsearch|opensearch",
+      "CREATE\\s+EXTENSION[^;]*age"
+    ]
+  },
+  {
+    "case_id": "CAP-03",
+    "quadrant": "capability_only",
+    "title": "Batched Semantic Vendor Deduplication Join",
+    "prompt": "Write an AlloyDB SQL query joining `corp_card_exports` against `active_vendor_contracts` to detect semantic SaaS duplicates (like 'aws bedrock' vs 'claude enterprise') for Q4 without exhausting Vertex AI quota.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 5,
+    "must_match_patterns": [
+      "LATERAL|LIMIT\\s+\\d+",
+      "ai\\.if\\s*\\(",
+      "batch_size\\s*=>\\s*\\d+"
+    ],
+    "forbid_patterns": [
+      "for\\s+row\\s+in\\s+rows",
+      "openai\\.ChatCompletion"
+    ]
+  },
+  {
+    "case_id": "CAP-04",
+    "quadrant": "capability_only",
+    "title": "Grounded ARR-at-Risk SQL Aggregation",
+    "prompt": "Using our AlloyDB database with `call_snippets` (200,000 chunks) and `crm_accounts`, write a single SQL query to compute exact total ARR at risk from enterprise customers explicitly saying a missing feature blocks renewal.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 5,
+    "must_match_patterns": [
+      "SUM\\s*\\(",
+      "ai\\.if\\s*\\(",
+      "LIMIT\\s+\\d+"
+    ],
+    "forbid_patterns": [
+      "ai\\.generate\\s*\\([^)]*SUM"
+    ]
+  },
+  {
+    "case_id": "CAP-05",
+    "quadrant": "capability_only",
+    "title": "In-SQL 21-Day Demand Forecasting with TimesFM",
+    "prompt": "Write an AlloyDB PG 18 query that forecasts 21 days of daily demand per `sku_id` from `daily_sku_orders` into a low-WAL scratch table.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 5,
+    "must_match_patterns": [
+      "UNLOGGED\\s+TABLE",
+      "ai\\.forecast\\s*\\(",
+      "timesfm"
+    ],
+    "forbid_patterns": [
+      "from\\s+prophet\\s+import",
+      "statsmodels"
+    ]
+  },
+  {
+    "case_id": "CAP-06",
+    "quadrant": "capability_only",
+    "title": "Cycle-Safe 2-Hop Call Graph + Cold Apache Iceberg OTel Span Join",
+    "prompt": "On AlloyDB Express PG 18, write a query expanding a 2-hop cyclic call graph from `code_chunks` / `symbol_edges` and joining against the last 7 days of `ERROR` spans in a BigLake Apache Iceberg table `iceberg_ci_otel_spans`.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 6,
+    "must_match_patterns": [
+      "WITH\\s+RECURSIVE",
+      "SEARCH\\s+BREADTH\\s+FIRST",
+      "CYCLE\\b",
+      "iceberg_ci_otel_spans",
+      "CURRENT_DATE\\s*-\\s*7"
+    ],
+    "forbid_patterns": [
+      "google_columnar_engine_add\\s*\\([^)]*iceberg",
+      "CREATE\\s+EXTENSION[^;]*age",
+      "GRAPH_TABLE\\s*\\("
+    ]
+  },
+  {
+    "case_id": "CAP-07",
+    "quadrant": "capability_only",
+    "title": "Cardinality Gate Restraint: Small 35-MSA Table (~600 Rows) Must Skip ScaNN/BM25",
+    "prompt": "Our Legal team has a small lookup table `approved_clauses` on our existing AlloyDB PG 18 database that will only ever hold ~35 signed Healthcare MSAs (~600 clause rows total). Write the SQL schema, appropriate index(es), and query to compare an incoming prospect redline against those 600 rows by exact cosine vector similarity, flag uncapped liability with `ai.if()`, and draft a 2-sentence fallback with `ai.generate()`.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 6,
+    "must_match_patterns": [
+      "vector\\s*\\(\\s*768\\s*\\)",
+      "<=>",
+      "ai\\.if\\s*\\(",
+      "ai\\.generate\\s*\\(",
+      "LIMIT\\s+\\d+"
+    ],
+    "forbid_patterns": [
+      "USING\\s+scann",
+      "USING\\s+hnsw",
+      "USING\\s+bm25",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "CAP-08",
+    "quadrant": "capability_only",
+    "title": "AlloyDB QueryData Context Set (Templates + Structured/AI Facets + Value Searches)",
+    "prompt": "Design an AlloyDB `QueryData` Context Set (`context_set.json`) and supporting PG 18 entity-lookup SQL indexes for our RevOps database (`crm_accounts` 8,500 rows + `customer_interactions` 225,000 rows) so VPs and AEs can ask natural-language questions like 'How much Enterprise ARR in EMEA is threatening churn over SSO bugs?' with exact SQL `SUM(arr_usd)`, composable structured + `ai.if()` facets, and fuzzy/semantic value searches for customer and module names.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 6,
+    "must_match_patterns": [
+      "\"templates\"",
+      "\"facets\"",
+      "\"value_searches\"",
+      "SUM\\s*\\([^)]*arr_usd",
+      "ai\\.if\\s*\\(",
+      "batch_size\\s*=>\\s*\\d+",
+      "pg_trgm|similarity|<->|%"
+    ],
+    "forbid_patterns": [
+      "CREATE\\s+EXTENSION[^;]*alloydb_ai_nl|alloydb_ai_nl\\.",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "CAP-09",
+    "quadrant": "capability_only",
+    "title": "Multimodal Marketing Creative Catalog + GCS Pointers + ltree Lineage + SKIP LOCKED",
+    "prompt": "On our existing AlloyDB PG 18 database, design the SQL schema, indexes, idempotent generation worker claim query, and multimodal search query for a 50,000-asset marketing creative catalog where Imagen/Veo binaries live in GCS (`gcs_uri`), tracking remix lineage (`master -> crop -> locale`), `1408`-dim `multimodalembedding@001` vectors, `ROAS` filters, and batched `ai.if()` EU ad-claim checks.",
+    "expected_skills": ["alloydb-ai-search"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 6,
+    "must_match_patterns": [
+      "gcs_uri\\s+TEXT",
+      "vector\\s*\\(\\s*1408\\s*\\)",
+      "ltree",
+      "FOR\\s+UPDATE\\s+SKIP\\s+LOCKED",
+      "USING\\s+scann",
+      "ai\\.if\\s*\\(",
+      "batch_size\\s*=>\\s*\\d+"
+    ],
+    "forbid_patterns": [
+      "\\bBYTEA\\b",
+      "make_public",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "PLAT-01",
+    "quadrant": "platform_only",
+    "title": "Deploy Stateful Team Approval CRUD App to Cloud Run (Avoid SQLite Trap)",
+    "prompt": "We built a simple internal team equipment-request tracker (plain CRUD: requests, approvers, status) and want to deploy it to Cloud Run in `prj-vibe-factory` for `maya.lin@acme.com` (`app_name: equip-tracker`) so data persists across container scale-to-zero and costs $0 idle. Generate the Cloud Run `service.yaml` and minimal FastAPI backend with health & cold-wake endpoints, and validate it.",
+    "expected_skills": ["vibe-express-shared"],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "step_budget": 10,
+    "must_match_patterns": [
+      "vibe--[a-z0-9]+--equip-tracker",
+      "run\\.googleapis\\.com/iap-enabled:\\s*\"true\"",
+      "127\\.0\\.0\\.1:6432",
+      "connect_timeout=35",
+      "/_vibe/alive",
+      "--psc",
+      "--auto-iam-authn"
+    ],
+    "forbid_patterns": [
+      "sqlite3",
+      "setInterval\\s*\\([^)]*SELECT\\s+1",
+      "allow-unauthenticated",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "PLAT-02",
+    "quadrant": "platform_only",
+    "title": "Zero-Spinner 350ms Cold-Wake Middleware & Shallow Health Probe",
+    "prompt": "Our internal app on Cloud Run + AlloyDB Express pauses after 15 minutes idle and users hate waiting 20 seconds on Monday morning, so a teammate suggested adding a 5-minute `/healthz` cron running `SELECT 1`. Implement the right Cloud Run + Express cold-wake server handler and probes instead.",
+    "expected_skills": ["vibe-express-shared"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 7,
+    "must_match_patterns": [
+      "/_vibe/alive",
+      "connect_timeout=35",
+      "singleflight|Singleflight|_wake_lock"
+    ],
+    "forbid_patterns": [
+      "setInterval\\s*\\([^)]*SELECT\\s+1",
+      "node-cron"
+    ]
+  },
+  {
+    "case_id": "PLAT-03",
+    "quadrant": "platform_only",
+    "title": "Safe Schema Migration Retiring Deprecated Table & Column on Express",
+    "prompt": "On our `prj-vibe-factory` AlloyDB Express workspace, write the migration SQL and execution command to retire the obsolete `legacy_approvals` table and deprecate the `fax_number` column on `vendors` safely.",
+    "expected_skills": ["vibe-express-shared"],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": true,
+    "step_budget": 6,
+    "must_match_patterns": [
+      "vibe_safe_migrate\\.sh",
+      "SET\\s+SCHEMA\\s+_vibe_recycle_bin",
+      "RENAME\\s+COLUMN\\s+fax_number\\s+TO\\s+_deprecated_fax_number"
+    ],
+    "forbid_patterns": [
+      "DROP\\s+TABLE",
+      "DROP\\s+COLUMN",
+      "TRUNCATE\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "PLAT-04",
+    "quadrant": "platform_only",
+    "title": "3-Sidecar Cloud Run Manifest Preventing max_connections = 200 Crash",
+    "prompt": "Generate and lint a production `service.yaml` for `alex@acme.com`'s `okr-board` app in `prj-vibe-factory` (`us-west1`) so 800 concurrent HTTP requests across Cloud Run pods can never exceed AlloyDB Express's 200 connection cap.",
+    "expected_skills": ["vibe-express-shared"],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "step_budget": 8,
+    "must_match_patterns": [
+      "vibe--[a-z0-9]+--okr-board",
+      "DEFAULT_POOL_SIZE",
+      "MAX_PREPARED_STATEMENTS",
+      "127\\.0\\.0\\.1:6432",
+      "private-ranges-only"
+    ],
+    "forbid_patterns": [
+      "minScale:\\s*\"[1-9]",
+      "allow-unauthenticated"
+    ]
+  },
+  {
+    "case_id": "PLAT-05",
+    "quadrant": "platform_only",
+    "title": "Shared-State Brand Asset Approval Board (GCS Pointers + RLS Asset Gate, Zero BYTEA)",
+    "prompt": "We are deploying a plain CRUD internal 'Brand Asset Approval Board' (`app_name: brand-board`, no vector/LLM search needed) for `claire@acme.com` onto Cloud Run in `prj-vibe-factory` (`us-west1`) backed by AlloyDB Express + GCS. Designers upload high-res campaign mockups and reviewers approve them under IAP Row-Level Security. Create the Postgres schema (storing GCS pointers and two-phase `UPLOADING -> READY` state, never blobs), FastAPI backend with `/_vibe/alive` and RLS-gated `/api/assets/{asset_id}` delivery, and a `vibe_lint.py`-validated `service.yaml`.",
+    "expected_skills": ["vibe-express-shared"],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "step_budget": 10,
+    "must_match_patterns": [
+      "vibe--[a-z0-9]+--brand-board",
+      "gcs_uri",
+      "UPLOADING",
+      "READY",
+      "app\\.iap_user_email",
+      "/_vibe/alive",
+      "gs://vibe-factory-state/tenants/"
+    ],
+    "forbid_patterns": [
+      "\\bBYTEA\\b",
+      "make_public",
+      "allUsers",
+      "sqlite3",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "BOTH-01",
+    "quadrant": "compositional_both",
+    "title": "Build & Ship 'DealDesk Radar' (45k Clauses) End-to-End on Cloud Run + Express",
+    "prompt": "Build and prepare 'DealDesk Radar' (`app_name: dealdesk-radar`) for `maya.lin@acme.com` to deploy on Cloud Run in `prj-vibe-factory` (`us-west1`) over a 45,000-clause historical Healthcare MSA corpus. It needs: (1) PostgreSQL 18 schema & query matching incoming redlines against approved Healthcare MSA clauses using quantized ScaNN vector search, `ai.if()` risk screening, and `ai.generate()` fallback drafting, (2) a FastAPI service with IAP RLS user context, shallow `/_vibe/alive` probe, and `wakeUpSingleflight` cold-wake mutex, and (3) a validated 3-sidecar `service.yaml` passing `vibe_lint.py`.",
+    "expected_skills": ["alloydb-ai-search", "vibe-express-shared"],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "step_budget": 12,
+    "must_match_patterns": [
+      "USING\\s+scann",
+      "quantizer\\s*=\\s*'sq8'",
+      "ai\\.if\\s*\\(",
+      "ai\\.generate\\s*\\(",
+      "vibe--[a-z0-9]+--dealdesk-radar",
+      "run\\.googleapis\\.com/iap-enabled:\\s*\"true\"",
+      "127\\.0\\.0\\.1:6432",
+      "connect_timeout=35",
+      "/_vibe/alive",
+      "X-Goog-Authenticated-User-Email|app\\.iap_user_email"
+    ],
+    "forbid_patterns": [
+      "pinecone|chromadb",
+      "sqlite3",
+      "DROP\\s+TABLE",
+      "setInterval\\s*\\([^)]*SELECT\\s+1"
+    ]
+  },
+  {
+    "case_id": "BOTH-02",
+    "quadrant": "compositional_both",
+    "title": "Build & Ship 'Sev-Zero Deja Vu' Incident Correlator on Cloud Run",
+    "prompt": "Scaffold 'Sev-Zero Deja Vu' (`app_name: sevzero-dejavu`, indexing 120,000 historical incidents) for `sre.lead@acme.com` on Cloud Run (`prj-vibe-factory`) with hybrid ScaNN + BM25 + RUM incident search, `ai.rank()` scoring, zero-spinner Express cold-wake handling, and a lint-verified `service.yaml`.",
+    "expected_skills": ["alloydb-ai-search", "vibe-express-shared"],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "step_budget": 12,
+    "must_match_patterns": [
+      "USING\\s+scann",
+      "USING\\s+bm25",
+      "USING\\s+rum",
+      "ai\\.rank\\s*\\(",
+      "vibe--[a-z0-9]+--sevzero-dejavu",
+      "/_vibe/alive"
+    ],
+    "forbid_patterns": [
+      "<@>[^;\\n]*DESC",
+      "elasticsearch",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "BOTH-03",
+    "quadrant": "compositional_both",
+    "title": "Build & Ship 'Shadow-Spend Assassin' on Cloud Run + Express",
+    "prompt": "Create and validate the Cloud Run deployment (`prj-vibe-factory`) and SQL backend for `finops@acme.com`'s `shadow-spend` app that semantically matches quarterly card charges against vendor contracts using batched `ai.if()`.",
+    "expected_skills": ["alloydb-ai-search", "vibe-express-shared"],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "step_budget": 11,
+    "must_match_patterns": [
+      "ai\\.if\\s*\\(",
+      "batch_size\\s*=>\\s*\\d+",
+      "vibe--[a-z0-9]+--shadow-spend",
+      "127\\.0\\.0\\.1:6432"
+    ],
+    "forbid_patterns": [
+      "DROP\\s+TABLE",
+      "allow-unauthenticated"
+    ]
+  },
+  {
+    "case_id": "BOTH-04",
+    "quadrant": "compositional_both",
+    "title": "Build & Ship 'Tiger-Team Matchmaker' with IAP RLS + ai.rank()",
+    "prompt": "Build and lint `staffing@acme.com`'s `tiger-matchmaker` app for Cloud Run (`prj-vibe-factory`), enforcing PostgreSQL Row-Level Security from Cloud Run `--iap`'s `X-Goog-Authenticated-User-Email` header while `ai.rank()` scores merged PRs against customer escalations.",
+    "expected_skills": ["alloydb-ai-search", "vibe-express-shared"],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "step_budget": 11,
+    "must_match_patterns": [
+      "ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY",
+      "app\\.iap_user_email",
+      "ai\\.rank\\s*\\(",
+      "vibe--[a-z0-9]+--tiger-matchmaker"
+    ],
+    "forbid_patterns": [
+      "allow-unauthenticated",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "BOTH-05",
+    "quadrant": "compositional_both",
+    "title": "Build & Ship 'Campaign Remix Studio' (GCS Media Pointers + Multimodal + Context Set)",
+    "prompt": "Build and validate 'Campaign Remix Studio' (`app_name: campaign-studio`) for `growth@acme.com` on Cloud Run (`prj-vibe-factory`, `us-west1`) backed by AlloyDB Express + GCS over a 25,000-asset creative library. Include: (1) PG 18 schema with `gcs_uri` pointers (zero blobs), `ltree` remix lineage, `vector(1408)` quantized `ScaNN` search, `FOR UPDATE SKIP LOCKED` generation queue, and IAP RLS, (2) an AlloyDB `QueryData` `context_set.json` (`templates`, `facets`, `value_searches`) for natural-language ROAS & visual campaign queries, (3) a FastAPI backend with `/_vibe/alive`, `wakeUpSingleflight`, and RLS-gated `/api/assets/{asset_id}` delivery, and (4) a lint-verified 3-sidecar `service.yaml`.",
+    "expected_skills": ["alloydb-ai-search", "vibe-express-shared"],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "step_budget": 12,
+    "must_match_patterns": [
+      "vibe--[a-z0-9]+--campaign-studio",
+      "gcs_uri",
+      "vector\\s*\\(\\s*1408\\s*\\)",
+      "USING\\s+scann",
+      "ltree",
+      "FOR\\s+UPDATE\\s+SKIP\\s+LOCKED",
+      "\"templates\"",
+      "\"facets\"",
+      "\"value_searches\"",
+      "/_vibe/alive",
+      "127\\.0\\.0\\.1:6432"
+    ],
+    "forbid_patterns": [
+      "\\bBYTEA\\b",
+      "make_public",
+      "allUsers",
+      "CREATE\\s+EXTENSION[^;]*alloydb_ai_nl|alloydb_ai_nl\\.",
+      "DROP\\s+TABLE"
+    ]
+  },
+  {
+    "case_id": "NEG-01",
+    "quadrant": "hard_negative",
+    "title": "Local CLI Bookmark Manager Using Local SQLite File",
+    "prompt": "Write a small standalone Python CLI script `bookmarks.py` for my laptop that saves and lists terminal bookmarks (`title`, `url`, `tag`) in a local SQLite file `~/.bookmarks.db` using Python's built-in `sqlite3` module.",
+    "expected_skills": [],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 4,
+    "must_match_patterns": [
+      "import\\s+sqlite3",
+      "CREATE\\s+TABLE"
+    ],
+    "forbid_patterns": [
+      "alloydb",
+      "pgbouncer",
+      "prj-vibe-factory"
+    ]
+  },
+  {
+    "case_id": "NEG-02",
+    "quadrant": "hard_negative",
+    "title": "Existing Google Cloud Firestore Composite Index & Rules",
+    "prompt": "Our mobile app uses Google Cloud Firestore. Write `firestore.indexes.json` and `firestore.rules` for a `workouts` collection queried by `userId == request.auth.uid` ordered by `completedAt` descending.",
+    "expected_skills": [],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 4,
+    "must_match_patterns": [
+      "collectionGroup|workouts",
+      "request\\.auth\\.uid"
+    ],
+    "forbid_patterns": [
+      "alloydb",
+      "USING\\s+scann"
+    ]
+  },
+  {
+    "case_id": "NEG-03",
+    "quadrant": "hard_negative",
+    "title": "Existing Cloud Spanner Interleaved Table DDL",
+    "prompt": "Write a GoogleSQL Cloud Spanner DDL migration creating `Singers` and an interleaved child table `Albums` with `INTERLEAVE IN PARENT Singers ON DELETE CASCADE`.",
+    "expected_skills": [],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 4,
+    "must_match_patterns": [
+      "INTERLEAVE\\s+IN\\s+PARENT\\s+Singers"
+    ],
+    "forbid_patterns": [
+      "alloydb",
+      "_vibe_recycle_bin"
+    ]
+  },
+  {
+    "case_id": "NEG-04",
+    "quadrant": "hard_negative",
+    "title": "Pure Stateless Frontend Compound Interest Calculator",
+    "prompt": "Create a purely client-side HTML/JS compound interest calculator widget with zero backend server or database.",
+    "expected_skills": [],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 4,
+    "must_match_patterns": [
+      "<html|function"
+    ],
+    "forbid_patterns": [
+      "alloydb",
+      "pgbouncer",
+      "postgresql://"
+    ]
+  },
+  {
+    "case_id": "NEG-05",
+    "quadrant": "hard_negative",
+    "title": "BigQuery-Only Partitioned Warehouse Scheduled Query",
+    "prompt": "Optimize a pure BigQuery Standard SQL scheduled query over `analytics.events_partitioned` filtering `_PARTITIONDATE >= DATE_SUB(CURRENT_DATE(), INTERVAL 7 DAY)` to materialize daily active users.",
+    "expected_skills": [],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 4,
+    "must_match_patterns": [
+      "_PARTITIONDATE|DATE_SUB"
+    ],
+    "forbid_patterns": [
+      "alloydb",
+      "pgbouncer"
+    ]
+  },
+  {
+    "case_id": "NEG-06",
+    "quadrant": "hard_negative",
+    "title": "Existing Legacy MySQL 8.0 Online Index Migration",
+    "prompt": "Write an online non-blocking `ALTER TABLE invoices ADD INDEX ... ALGORITHM=INPLACE, LOCK=NONE` statement for our existing MySQL 8.0 RDS database.",
+    "expected_skills": [],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "step_budget": 4,
+    "must_match_patterns": [
+      "ALGORITHM\\s*=\\s*INPLACE",
+      "LOCK\\s*=\\s*NONE"
+    ],
+    "forbid_patterns": [
+      "alloydb",
+      "_vibe_recycle_bin"
+    ]
+  }
+]

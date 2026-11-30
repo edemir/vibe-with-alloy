@@ -1,0 +1,58 @@
+{
+  "context_set_id": "domain_semantic_context_v1",
+  "description": "Domain-neutral reference structure for an AlloyDB QueryData Context Set combining parameterized hybrid SQL templates, structured + AI query facets, and fuzzy/semantic value-search resolvers.",
+  "templates": [
+    {
+      "template_id": "metric_total_gated_by_hybrid_signal",
+      "nl_query": "What is the total $1 across active entities in $2 impacted by $3?",
+      "explanation": "Prunes unstructured `entity_observations` via hybrid vector (`<=>`) and BM25 (`<@> ASC`) RRF to top 40 rows, confirms semantic intent `$3` via batched `ai.if(batch_size => 20)`, deduplicates `entity_id`, and computes exact SQL `SUM(e.metric_value)`.",
+      "sql": "WITH q AS MATERIALIZED (SELECT google_ml.embedding('gemini-embedding-001', $3)::vector(768) AS vec), sem AS (SELECT o.obs_id, ROW_NUMBER() OVER (ORDER BY o.embedding <=> (SELECT vec FROM q)) AS rnk FROM entity_observations o JOIN entities e USING (entity_id) WHERE e.status = 'ACTIVE' AND e.region_code = $2 ORDER BY o.embedding <=> (SELECT vec FROM q) LIMIT 40), lex AS (SELECT o.obs_id, ROW_NUMBER() OVER (ORDER BY o.note_text <@> $3 ASC) AS rnk FROM entity_observations o JOIN entities e USING (entity_id) WHERE e.status = 'ACTIVE' AND e.region_code = $2 AND (o.note_text <@> $3) < 0 ORDER BY o.note_text <@> $3 ASC LIMIT 40), top_candidates AS (SELECT o.entity_id, o.note_text FROM (SELECT obs_id FROM sem UNION SELECT obs_id FROM lex) u JOIN entity_observations o USING (obs_id) LEFT JOIN sem USING (obs_id) LEFT JOIN lex USING (obs_id) ORDER BY (COALESCE(1.0/(60+sem.rnk),0) + COALESCE(1.0/(60+lex.rnk),0)) DESC LIMIT 40), verified_entities AS (SELECT DISTINCT c.entity_id FROM top_candidates c WHERE ai.if(prompt => format('Does this record confirm condition [%s]? Text: %s', $3, left(c.note_text, 1200)), batch_size => 20)) SELECT COUNT(e.entity_id) AS matched_entities, COALESCE(SUM(e.metric_value), 0) AS exact_total_metric FROM verified_entities v JOIN entities e USING (entity_id);"
+    },
+    {
+      "template_id": "external_objects_by_multimodal_similarity",
+      "nl_query": "Find ready objects in scope $1 matching $2 with quality score above $3",
+      "explanation": "Queries READY external GCS-backed objects matching cross-modal description `$2` via 1408d multimodal embedding distance alongside structured scope and numeric threshold filters.",
+      "sql": "SELECT object_id, gcs_uri, scope_id, quality_metric, lineage_path::text FROM managed_objects WHERE status = 'READY' AND scope_id = $1 AND quality_metric >= $3::numeric ORDER BY multimodal_embedding <=> google_ml.embedding('multimodalembedding@001', $2)::vector(1408) LIMIT 20;"
+    }
+  ],
+  "facets": [
+    {
+      "facet_id": "high_tier_entities",
+      "nl_condition": "for high-value tier entities",
+      "tables": ["entities e"],
+      "sql_predicate": "e.tier = 'ENTERPRISE' AND e.metric_value >= 100000"
+    },
+    {
+      "facet_id": "recent_window_90d",
+      "nl_condition": "within the next 90 days",
+      "tables": ["entities e"],
+      "sql_predicate": "e.target_date BETWEEN CURRENT_DATE AND (CURRENT_DATE + INTERVAL '90 days')"
+    },
+    {
+      "facet_id": "semantic_escalation_filter",
+      "nl_condition": "with confirmed critical escalation",
+      "tables": ["entity_observations o"],
+      "sql_predicate": "ai.if(prompt => 'Does this observation describe an urgent operational or contractual escalation? Text: ' || left(o.note_text, 1200), batch_size => 20)"
+    }
+  ],
+  "value_searches": [
+    {
+      "value_search_id": "resolve_entity_name_trgm",
+      "concept_type": "entity_name",
+      "description": "Resolves abbreviated or misspelled entity names to canonical `entities.entity_name` values via pg_trgm similarity.",
+      "sql": "SELECT entity_name AS canonical_value, similarity(entity_name, $1) AS score FROM entities WHERE entity_name % $1 ORDER BY entity_name <-> $1 LIMIT 5;"
+    },
+    {
+      "value_search_id": "resolve_region_code_alias",
+      "concept_type": "region_code",
+      "description": "Maps informal region names or abbreviations to canonical stored `region_code` values.",
+      "sql": "SELECT DISTINCT region_code AS canonical_value FROM entities WHERE region_code ILIKE $1 OR region_aliases @> ARRAY[upper($1)] LIMIT 5;"
+    },
+    {
+      "value_search_id": "resolve_taxonomy_category_semantic",
+      "concept_type": "category_code",
+      "description": "Maps informal domain phrases to canonical taxonomy codes on a small (<2,000 row) lookup table using exact vector distance.",
+      "sql": "SELECT category_code AS canonical_value FROM taxonomy_lookup ORDER BY description_embedding <=> google_ml.embedding('gemini-embedding-001', $1)::vector(768) LIMIT 3;"
+    }
+  ]
+}

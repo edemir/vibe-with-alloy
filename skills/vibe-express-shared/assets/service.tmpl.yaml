@@ -1,0 +1,79 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: ${RESOURCE_ID} # canonical: vibe--<owner_slug>--<app_slug>
+  labels:
+    vibe_owner: "${OWNER_SLUG}"
+    vibe_app: "${APP_SLUG}"
+    managed_by: "vibe-provisioner"
+  annotations:
+    run.googleapis.com/ingress: all
+    run.googleapis.com/iap-enabled: "true"
+    run.googleapis.com/launch-stage: BETA
+spec:
+  template:
+    metadata:
+      annotations:
+        run.googleapis.com/execution-environment: gen2
+        run.googleapis.com/network-interfaces: '[{"network":"vibe-shared-vpc","subnetwork":"vibe-egress-${REGION}"}]'
+        run.googleapis.com/vpc-access-egress: private-ranges-only
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "10" # 10 * 12 = 120 max DB conns (<= 135 role limit < 200 cap)
+        run.googleapis.com/container-dependencies: '{"app":["pgbouncer"],"pgbouncer":["alloydb-proxy"]}'
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 120
+      serviceAccountName: "${RUNTIME_SA_EMAIL}"
+      containers:
+        - name: app
+          image: "${APP_IMAGE_DIGEST}"
+          ports:
+            - containerPort: 8080
+          env:
+            - name: DATABASE_URL
+              value: "postgresql://${DB_RUNTIME_ROLE_URLENC}@127.0.0.1:6432/postgres?connect_timeout=35&pgbouncer=true"
+            - name: VIBE_STATE_FOLDER
+              value: "gs://vibe-factory-state/tenants/${OWNER_SLUG}/${APP_SLUG}/"
+          startupProbe:
+            httpGet:
+              path: /_vibe/alive
+              port: 8080
+          livenessProbe:
+            httpGet:
+              path: /_vibe/alive
+              port: 8080
+
+        - name: pgbouncer
+          image: "${REGION}-docker.pkg.dev/prj-vibe-factory/golden-sidecars/pgbouncer:1.23"
+          env:
+            - name: DB_HOST
+              value: "127.0.0.1"
+            - name: DB_PORT
+              value: "5432"
+            - name: LISTEN_ADDR
+              value: "127.0.0.1"
+            - name: LISTEN_PORT
+              value: "6432"
+            - name: POOL_MODE
+              value: "transaction"
+            - name: DEFAULT_POOL_SIZE
+              value: "12"
+            - name: RESERVE_POOL_SIZE
+              value: "0"
+            - name: MAX_CLIENT_CONN
+              value: "400"
+            - name: MAX_PREPARED_STATEMENTS
+              value: "200"
+            - name: SERVER_CONNECT_TIMEOUT
+              value: "35"
+            - name: QUERY_WAIT_TIMEOUT
+              value: "35"
+
+        - name: alloydb-proxy
+          image: gcr.io/alloydb-connectors/alloydb-auth-proxy:latest
+          args:
+            - "projects/prj-vibe-factory/locations/${REGION}/clusters/${RESOURCE_ID}/instances/primary"
+            - "--psc"
+            - "--auto-iam-authn"
+            - "--address=127.0.0.1"
+            - "--port=5432"
