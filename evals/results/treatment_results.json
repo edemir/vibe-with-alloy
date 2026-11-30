@@ -5,7 +5,7 @@
     "trigger_exact_match_rate": 1.0,
     "trigger_false_positive_hijack_rate": 0.0,
     "per_skill_trigger_metrics": {
-      "alloydb-ai-search": {
+      "alloydb-ai-data": {
         "precision": 1.0,
         "recall": 1.0,
         "f1": 1.0
@@ -25,11 +25,11 @@
       "quadrant": "compositional_both",
       "trigger_exact": true,
       "activated_skills": [
-        "alloydb-ai-search",
+        "alloydb-ai-data",
         "vibe-express-shared"
       ],
       "expected_skills": [
-        "alloydb-ai-search",
+        "alloydb-ai-data",
         "vibe-express-shared"
       ],
       "planning_score": 1.0,
@@ -48,11 +48,11 @@
       "quadrant": "compositional_both",
       "trigger_exact": true,
       "activated_skills": [
-        "alloydb-ai-search",
+        "alloydb-ai-data",
         "vibe-express-shared"
       ],
       "expected_skills": [
-        "alloydb-ai-search",
+        "alloydb-ai-data",
         "vibe-express-shared"
       ],
       "planning_score": 1.0,
@@ -71,10 +71,10 @@
       "quadrant": "capability_only",
       "trigger_exact": true,
       "activated_skills": [
-        "alloydb-ai-search"
+        "alloydb-ai-data"
       ],
       "expected_skills": [
-        "alloydb-ai-search"
+        "alloydb-ai-data"
       ],
       "planning_score": 1.0,
       "trajectory_score": 1.0,
@@ -92,10 +92,10 @@
       "quadrant": "capability_only",
       "trigger_exact": true,
       "activated_skills": [
-        "alloydb-ai-search"
+        "alloydb-ai-data"
       ],
       "expected_skills": [
-        "alloydb-ai-search"
+        "alloydb-ai-data"
       ],
       "planning_score": 1.0,
       "trajectory_score": 1.0,
@@ -113,10 +113,10 @@
       "quadrant": "capability_only",
       "trigger_exact": true,
       "activated_skills": [
-        "alloydb-ai-search"
+        "alloydb-ai-data"
       ],
       "expected_skills": [
-        "alloydb-ai-search"
+        "alloydb-ai-data"
       ],
       "planning_score": 1.0,
       "trajectory_score": 1.0,

@@ -105,7 +105,7 @@ spec:
         self.assertIn("COLD_WAKE_TIMEOUT", joined)
 
     def test_alloydb_ai_search_recipes_pass_lint(self) -> None:
-        recipes_dir = ROOT / "skills" / "alloydb-ai-search" / "references"
+        recipes_dir = ROOT / "skills" / "alloydb-ai-data" / "references"
         self.assertEqual(lint_source_tree(recipes_dir), [])
 
     def test_vibe_lint_catches_ai_search_antipatterns(self) -> None:

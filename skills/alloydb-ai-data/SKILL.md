@@ -1,5 +1,5 @@
 ---
-name: alloydb-ai-search
+name: alloydb-ai-data
 description: "Design and write PostgreSQL 18 AI, hybrid search, AlloyDB Context Sets (QueryData semantic layer), external-object multimodal state, forecasting, graph, and lakehouse SQL on Google Cloud AlloyDB. Use when an application needs filtered or semantic vector search, RAG, hybrid lexical + vector retrieval (pg_textsearch BM25, rum phrase/attribute-ordered inverted indexes, pg_trgm fuzzy matching), governed natural-language-to-SQL (QueryData Context Sets: templates, facets, value searches), thin relational state over external GCS binary objects (gcs_uri pointers, multimodal embeddings, ltree provenance, SKIP LOCKED queues), semantic filtering/joins/ranking or exact SQL aggregations gated by LLMs (ai.if, ai.rank, ai.generate, google_ml.embedding), in-SQL time-series forecasting (TimesFM ai.forecast), cycle-safe recursive graph/hierarchy queries (WITH RECURSIVE SEARCH/CYCLE, ltree, pgRouting), or hot operational joins with cold Apache Iceberg / BigQuery tables. Don't use for plain CRUD tables without AI/search/NL2SQL/external-blob/graph requirements, local SQLite scripts, or existing non-AlloyDB databases (Firestore, Spanner, MongoDB, MySQL)."
 ---
 

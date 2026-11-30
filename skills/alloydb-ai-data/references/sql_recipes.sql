@@ -1,5 +1,5 @@
 -- ============================================================================
--- AlloyDB PostgreSQL 18 Domain-Neutral Reference SQL Patterns (`alloydb-ai-search`)
+-- AlloyDB PostgreSQL 18 Domain-Neutral Reference SQL Patterns (`alloydb-ai-data`)
 --
 -- Structural Patterns:
 --   1A. Large-Corpus (`>= 2,000` rows) Filtered Vector Search + Batched AI Triage

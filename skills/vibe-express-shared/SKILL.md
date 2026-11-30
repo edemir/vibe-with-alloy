@@ -1,13 +1,13 @@
 ---
 name: vibe-express-shared
-description: Provision scale-to-zero AlloyDB Express (PostgreSQL 18) workspaces and deploy IAP-protected stateful internal web apps (including apps pairing relational workflow state with external binary objects in GCS Managed Folders) onto Cloud Run in the shared GCP project (`prj-vibe-factory`). Use when deploying a stateful internal app or prototype to Cloud Run (avoiding ephemeral container SQLite), provisioning an isolated AlloyDB Express cluster via `vibe-provisioner`, configuring PgBouncer + AlloyDB Auth Proxy sidecars, gating private GCS objects behind IAP + Postgres RLS, or implementing the 350ms zero-spinner cold-wake UX for auto-paused Express databases. Don't use for stateless frontends, local CLI scripts, existing Standard AlloyDB / Cloud SQL / Firestore / Spanner deployments, or pure SQL / Context Set design without Cloud Run / Express provisioning (use `alloydb-ai-search` for vector, BM25/RUM, `QueryData` Context Sets, `ai.if`, multimodal search, `TimesFM`, graph, and Iceberg SQL patterns).
+description: Provision scale-to-zero AlloyDB Express (PostgreSQL 18) workspaces and deploy IAP-protected stateful internal web apps (including apps pairing relational workflow state with external binary objects in GCS Managed Folders) onto Cloud Run in the shared GCP project (`prj-vibe-factory`). Use when deploying a stateful internal app or prototype to Cloud Run (avoiding ephemeral container SQLite), provisioning an isolated AlloyDB Express cluster via `vibe-provisioner`, configuring PgBouncer + AlloyDB Auth Proxy sidecars, gating private GCS objects behind IAP + Postgres RLS, or implementing the 350ms zero-spinner cold-wake UX for auto-paused Express databases. Don't use for stateless frontends, local CLI scripts, existing Standard AlloyDB / Cloud SQL / Firestore / Spanner deployments, or pure SQL / Context Set design without Cloud Run / Express provisioning (use `alloydb-ai-data` for vector, BM25/RUM, `QueryData` Context Sets, `ai.if`, multimodal search, `TimesFM`, graph, and Iceberg SQL patterns).
 ---
 
 # Shared-Project Platform (`prj-vibe-factory`: Cloud Run + AlloyDB Express + GCS State)
 
 Apply these universal platform, isolation, liveness, and data-safety invariants whenever provisioning an AlloyDB Express workspace or deploying a stateful internal application onto Cloud Run inside `prj-vibe-factory`.
 
-> **Composable Skill Note:** Whenever the application also requires vector search, hybrid `BM25`/`RUM` retrieval, governed NL2SQL (`QueryData` Context Sets), multimodal embeddings, `ltree` provenance, in-SQL Gemini (`ai.if`, `ai.rank`, `ai.generate`), `TimesFM`, recursive graphs, or Apache Iceberg scans, **also call `lookup_skill` for `alloydb-ai-search`**.
+> **Composable Skill Note:** Whenever the application also requires vector search, hybrid `BM25`/`RUM` retrieval, governed NL2SQL (`QueryData` Context Sets), multimodal embeddings, `ltree` provenance, in-SQL Gemini (`ai.if`, `ai.rank`, `ai.generate`), `TimesFM`, recursive graphs, or Apache Iceberg scans, **also call `lookup_skill` for `alloydb-ai-data`**.
 
 ---
 

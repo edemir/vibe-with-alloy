@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unified CLI Runner & Transcript Parser for `alloydb-ai-search` & `vibe-express-shared` Evals.
+"""Unified CLI Runner & Transcript Parser for `alloydb-ai-data` & `vibe-express-shared` Evals.
 
 Supports:
   1. Grading a directory of live agent run folders (`--runs-dir evals/live_runs`),

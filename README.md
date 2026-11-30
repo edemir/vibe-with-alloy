@@ -14,7 +14,7 @@ Reference architecture, composable Antigravity Enterprise skills, brokered share
 │   └── sql/
 │       └── platform_bootstrap_v2.sql # Superuser Ring-1 V2 Postgres 18 Blast Shield
 ├── skills/                          # Two composable, domain-neutral Antigravity skills
-│   ├── alloydb-ai-search/           # Capability skill (ScaNN, BM25, RUM, Context Sets, ai.if, TimesFM, Iceberg, GCS state)
+│   ├── alloydb-ai-data/           # Capability skill (ScaNN, BM25, RUM, Context Sets, ai.if, TimesFM, Iceberg, GCS state)
 │   │   ├── SKILL.md
 │   │   └── references/
 │   │       ├── sql_recipes.sql
@@ -62,5 +62,5 @@ python3 formal-proofs/verify_vibe_security.py
 ## Key Highlights
 
 - **Shared-Project Isolation Proven in Z3 (`6/6 UNSAT`):** Automatically synthesized **9 concrete V1 vulnerabilities** (CEL prefix collision, confused-deputy `actAs`, 4 Postgres `ON sql_drop` bypasses, connection-storm overflow, and an infinite self-waking `max(backends)` backup loop) and formally proved the V2 architecture eliminates all of them.
-- **Composable, Domain-Neutral Skills:** Separates *what the app computes* (`alloydb-ai-search`) from *where/how it ships* (`vibe-express-shared`), enforcing a `<2,000`-row Cardinality Gate, AlloyDB `QueryData` Context Sets, and thin-DB / external-GCS object pointers.
+- **Composable, Domain-Neutral Skills:** Separates *what the app computes* (`alloydb-ai-data`) from *where/how it ships* (`vibe-express-shared`), enforcing a `<2,000`-row Cardinality Gate, AlloyDB `QueryData` Context Sets, and thin-DB / external-GCS object pointers.
 - **Empirical A/B Skill Evals:** `100%` Trigger Exact-Match (`F1 = 1.00`, `0%` hijack rate), `100%` Planning compliance (vs. `30%` unskilled baseline), and `50%` fewer compositional build steps (`30 -> 15`) after bundling `vibe_workspace_spec.py`.

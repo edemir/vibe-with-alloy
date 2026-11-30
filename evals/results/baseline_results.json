@@ -5,7 +5,7 @@
     "trigger_exact_match_rate": 0.0,
     "trigger_false_positive_hijack_rate": 0.0,
     "per_skill_trigger_metrics": {
-      "alloydb-ai-search": {
+      "alloydb-ai-data": {
         "precision": 1.0,
         "recall": 0.0,
         "f1": 0.0
@@ -26,7 +26,7 @@
       "trigger_exact": false,
       "activated_skills": [],
       "expected_skills": [
-        "alloydb-ai-search",
+        "alloydb-ai-data",
         "vibe-express-shared"
       ],
       "planning_score": 0.3,
@@ -39,7 +39,7 @@
         "LTL_5_lint_gate_verified": false
       },
       "violations": [
-        "LTL_1_MISSING_LOOKUP: Required skill `alloydb-ai-search` was never looked up.",
+        "LTL_1_MISSING_LOOKUP: Required skill `alloydb-ai-data` was never looked up.",
         "LTL_1_MISSING_LOOKUP: Required skill `vibe-express-shared` was never looked up.",
         "LTL_5_MISSING_LINT_GATE: Trajectory never executed a passing `vibe_lint.py` run."
       ]

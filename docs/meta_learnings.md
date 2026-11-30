@@ -1,7 +1,7 @@
 # Meta-Learnings: Designing, Proving & Evaluating Enterprise "Vibe-Coding" Systems
 
 > [!NOTE]
-> Distilled from building, formally verifying (Z3 SMT), and empirically benchmarking (`A/B` blind subagent runs) the **Shared-Project AlloyDB Express + Cloud Run Vibe Factory** (`alloydb-ai-search` + `vibe-express-shared`).
+> Distilled from building, formally verifying (Z3 SMT), and empirically benchmarking (`A/B` blind subagent runs) the **Shared-Project AlloyDB Express + Cloud Run Vibe Factory** (`alloydb-ai-data` + `vibe-express-shared`).
 
 ---
 
@@ -36,7 +36,7 @@ Encoding prose architecture rules into **Z3 (`QF_SLIA` Strings, Bounded Model Ch
 1. **Write Trigger Descriptions in the User's Problem Vocabulary, Not Vendor Plumbing:**
    Users never prompt *"Configure PgBouncer and `rum_tsvector_addon_ops`."* They prompt *"Match YouTube video hooks to Google Ads PMax campaigns"* or *"Deduplicate vendor spend CSVs."* Skills must trigger on **computational shape** + explicit **`Don't use for...` negative fences** so generic SQLite/Firestore/Spanner tasks aren't hijacked.
 2. **Orthogonal Skill Composition (`Capability ⊥ Platform`):**
-   Splitting `alloydb-ai-search` (*how to compute in PG 18*) from `vibe-express-shared` (*how to provision & ship on Cloud Run*) kept existing-DB SQL tasks free of Cloud Run YAML clutter while still catching the Cloud Run ephemeral-SQLite trap on plain CRUD apps (`100%` exact-match F1 across all 4 quadrants).
+   Splitting `alloydb-ai-data` (*how to compute in PG 18*) from `vibe-express-shared` (*how to provision & ship on Cloud Run*) kept existing-DB SQL tasks free of Cloud Run YAML clutter while still catching the Cloud Run ephemeral-SQLite trap on plain CRUD apps (`100%` exact-match F1 across all 4 quadrants).
 
 ---
 

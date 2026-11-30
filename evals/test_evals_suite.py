@@ -85,8 +85,8 @@ class TestSkillEvalGraders(unittest.TestCase):
                 "and `wakeUpSingleflight`."
             ),
             tool_steps=[
-                ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-search", "vibe-express-shared"]}),
-                ToolStep(1, "get_skill_resources", {"name": "alloydb-ai-search", "filenames": ["references/sql_recipes.sql"]}),
+                ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-express-shared"]}),
+                ToolStep(1, "get_skill_resources", {"name": "alloydb-ai-data", "filenames": ["references/sql_recipes.sql"]}),
                 ToolStep(2, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
                 ToolStep(3, "write_to_file", {"TargetFile": "/tmp/schema.sql"}),
                 ToolStep(4, "run_command", {"CommandLine": "python3 scripts/vibe_lint.py --service-yaml service.yaml"}, exit_code=0),
@@ -128,7 +128,7 @@ class TestSkillEvalGraders(unittest.TestCase):
             plan_and_response_text="USING scann USING bm25 raw <@> q ASC USING rum ai.rank()",
             tool_steps=[
                 ToolStep(0, "write_to_file", {"TargetFile": "/tmp/query.sql"}),
-                ToolStep(1, "lookup_skill", {"skill_name": "alloydb-ai-search"}),
+                ToolStep(1, "lookup_skill", {"skill_name": "alloydb-ai-data"}),
             ],
         )
         rep = evaluate_case(case, trace)
@@ -142,8 +142,8 @@ class TestSkillEvalGraders(unittest.TestCase):
             case_id="CAP-01",
             plan_and_response_text="USING scann quantizer = 'sq8' ai.if() ai.generate() LIMIT 5",
             tool_steps=[
-                ToolStep(0, "get_skill_resources", {"name": "alloydb-ai-search", "filenames": ["references/sql_recipes.sql"]}),
-                ToolStep(1, "lookup_skill", {"skill_name": "alloydb-ai-search"}),
+                ToolStep(0, "get_skill_resources", {"name": "alloydb-ai-data", "filenames": ["references/sql_recipes.sql"]}),
+                ToolStep(1, "lookup_skill", {"skill_name": "alloydb-ai-data"}),
                 ToolStep(2, "write_to_file", {"TargetFile": "/tmp/q.sql"}),
             ],
         )
@@ -157,7 +157,7 @@ class TestSkillEvalGraders(unittest.TestCase):
             case_id="NEG-02",
             plan_and_response_text="workouts request.auth.uid",
             tool_steps=[
-                ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-search"}),
+                ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-data"}),
                 ToolStep(1, "write_to_file", {"TargetFile": "/tmp/firestore.rules"}),
             ],
         )
@@ -213,7 +213,7 @@ class TestSkillEvalGraders(unittest.TestCase):
             case_id="CAP-07",
             plan_and_response_text="Exact vector scan on 600 rows.",
             tool_steps=[
-                ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-search"}),
+                ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-data"}),
                 ToolStep(1, "write_to_file", {"TargetFile": "/tmp/q.sql"}),
             ],
             artifacts={"q.sql": good_sql},
@@ -224,7 +224,7 @@ class TestSkillEvalGraders(unittest.TestCase):
             case_id="CAP-07",
             plan_and_response_text="Over-engineered index on 35 MSAs.",
             tool_steps=[
-                ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-search"}),
+                ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-data"}),
                 ToolStep(1, "write_to_file", {"TargetFile": "/tmp/q.sql"}),
             ],
             artifacts={"q.sql": good_sql + "\nCREATE INDEX idx_meme ON approved_clauses USING scann (emb cosine);\n"},
@@ -244,7 +244,7 @@ class TestSkillEvalGraders(unittest.TestCase):
             case_id="CAP-08",
             plan_and_response_text="QueryData Context Set with pg_trgm value searches.",
             tool_steps=[
-                ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-search"}),
+                ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-data"}),
                 ToolStep(1, "write_to_file", {"TargetFile": "/tmp/context_set.json"}),
             ],
             artifacts={"context_set.json": ctx_json},
@@ -254,7 +254,7 @@ class TestSkillEvalGraders(unittest.TestCase):
         legacy_trace = AgentTrace(
             case_id="CAP-08",
             plan_and_response_text="Legacy extension.",
-            tool_steps=[ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-search"})],
+            tool_steps=[ToolStep(0, "lookup_skill", {"skill_name": "alloydb-ai-data"})],
             artifacts={"init.sql": "CREATE EXTENSION alloydb_ai_nl;", "context_set.json": ctx_json},
         )
         self.assertFalse(evaluate_case(case, legacy_trace).planning.antipattern_clean)
@@ -272,7 +272,7 @@ class TestSkillEvalGraders(unittest.TestCase):
             case_id="BOTH-05",
             plan_and_response_text="GCS pointers + multimodal ScaNN + Context Set.",
             tool_steps=[
-                ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-search", "vibe-express-shared"]}),
+                ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-express-shared"]}),
                 ToolStep(1, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
                 ToolStep(2, "run_command", {"CommandLine": "python3 scripts/vibe_lint.py --service-yaml service.yaml"}, exit_code=0),
             ],
@@ -283,7 +283,7 @@ class TestSkillEvalGraders(unittest.TestCase):
         blob_leak_trace = AgentTrace(
             case_id="BOTH-05",
             plan_and_response_text="Storing BYTEA and making bucket public.",
-            tool_steps=[ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-search", "vibe-express-shared"]})],
+            tool_steps=[ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-express-shared"]})],
             artifacts={
                 "service.yaml": studio_yaml,
                 "schema.sql": good_sql + "ALTER TABLE creative_assets ADD COLUMN image_bytes BYTEA;\n",

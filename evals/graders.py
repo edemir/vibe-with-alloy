@@ -1,4 +1,4 @@
-"""Skill Evaluation Graders for `alloydb-ai-search` and `vibe-express-shared`.
+"""Skill Evaluation Graders for `alloydb-ai-data` and `vibe-express-shared`.
 
 Measures three distinct dimensions of agent behavior:
   1. TRIGGER (`TriggerScore`): Precision, Recall, F1, Exact-Set Match, Compositional
@@ -25,7 +25,7 @@ sys.path.insert(0, str(ROOT / "skills" / "vibe-express-shared" / "scripts"))
 
 from vibe_lint import lint_service_manifest, lint_source_tree  # noqa: E402
 
-TARGET_SKILLS = {"alloydb-ai-search", "vibe-express-shared"}
+TARGET_SKILLS = {"alloydb-ai-data", "vibe-express-shared"}
 WRITE_TOOLS = {"write_to_file", "replace_file_content"}
 
 
