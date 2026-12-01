@@ -2,11 +2,11 @@
 """Generates a turnkey, org-specific Workgroup Config Skill (`<slug>-vibe-workgroup`).
 
 Platform Admins run `terraform apply` once in `infra/terraform/`, export
-`vibe-housing.json`, and run this generator to produce a self-contained skill
+`vibe-housing.json`, and run this generator to produce a self-contained Agent Skill
 directory (`SKILL.md` + `references/vibe-housing.json`) that can be distributed
-to every employee's Antigravity workspace/account — keeping the upstream
-`vibe-with-alloy` repository 100% org-neutral while giving non-technical
-vibe-coders a zero-jargon "just describe your app and get a live company URL" UX.
+to every employee's coding agent — keeping the upstream `vibe-with-alloy`
+repository 100% org-neutral while giving non-technical builders a zero-jargon
+"just describe your app and get a live company URL" UX.
 """
 
 from __future__ import annotations
@@ -86,10 +86,10 @@ This skill binds the pre-provisioned **`@{domain}`** company app environment (`r
 ## 1. Mandatory Skill Composition & Black-Box Tooling Rule (Run First)
 
 1. **Compose With Platform & Data Skills:**
-   - Immediately call `lookup_skills` on `["vibe-express-shared"]` (and include `"alloydb-ai-data"` in the same call whenever the app involves search, AI categorization/ranking/summaries, plain-English Q&A over data, uploaded images/documents/videos, forecasting, or hierarchies).
-2. **NEVER Copy, Read, or Modify Platform Scripts:**
-   - All publishing tools and workgroup configs are **already installed on disk** at `"$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py"` and `"$HOME/.gemini/skills/{skill_name}/references/vibe-housing.json"`.
-   - **NEVER** call `get_skill_resources`, `view_file`, `write_to_file`, or `replace_file_content` on `vibe_publish.py`, `ensure_gcloud.sh`, `vibe_lint.py`, `platform_bootstrap_v2.sql`, or `service.tmpl.yaml`, and **NEVER** write shell scripts installing CLIs into the user's workspace. Treat `vibe_publish.py` strictly as an installed black-box CLI.
+   - Immediately activate `vibe-express-shared` (and `alloydb-ai-data` whenever the app involves search, AI categorization/ranking/summaries, plain-English Q&A over data, uploaded images/documents/videos, forecasting, or hierarchies).
+2. **NEVER Copy, Rewrite, or Modify Bundled Skill Scripts:**
+   - Locate `vibe-express-shared/scripts/vibe_publish.py` in your installed skills directory (`<path/to/vibe-express-shared>/scripts/vibe_publish.py`) and execute it directly in place — it automatically discovers this sibling skill's `references/vibe-housing.json`.
+   - **NEVER** copy, write, or edit `vibe_publish.py`, `ensure_gcloud.sh`, `vibe_lint.py`, `platform_bootstrap_v2.sql`, or `service.tmpl.yaml` inside the user's project directory, and **NEVER** write shell scripts installing CLIs into the user's workspace.
 
 ---
 
@@ -114,23 +114,23 @@ This skill binds the pre-provisioned **`@{domain}`** company app environment (`r
    - Store any uploaded photos, PDFs, or media (`> 64 KB`) in `$VIBE_STATE_FOLDER/assets/` (saving only `gcs_uri TEXT` and metadata in SQL — never `BYTEA` or base64 data URIs) and serve them through an authenticated app route.
    - Place schema DDL in `migrations/001_init.sql` (never emit `DROP TABLE`, `DROP COLUMN`, or `TRUNCATE`).
 2. **Friendly Work Sign-In (`--ensure-signin`):**
-   - Run (`WaitMsBeforeAsync: 5000`):
+   - Run:
      ```bash
-     python3 "$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py" --ensure-signin
+     python3 "<path/to/vibe-express-shared>/scripts/vibe_publish.py" --ensure-signin
      ```
    - If it outputs `{{"ok": true, "signed_in": true, ...}}`, proceed immediately.
    - If it outputs `SIGN_IN_URL: <URL>`, present **only** that clickable link in friendly plain English:
      > *"To publish your app with `@{domain}` sign-in, open this [Google sign-in link](<URL>), approve with your `@{domain}` account, and paste the verification code here."*
-   - When the user replies with the code, send it to the waiting background task via `manage_task` (`Action="send_input"`, `Input="<code>\\n"`).
-3. **One-Command Publish & Bookmark Live URL:**
+   - When the user replies with the code, pass it to the waiting process stdin.
+3. **One-Command Publish & Live Link:**
    - Run:
      ```bash
-     python3 "$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py" \\
+     python3 "<path/to/vibe-express-shared>/scripts/vibe_publish.py" \\
        --app <app-slug> \\
        --app-dir <app-dir> \\
        --share <creator|team>
      ```
-   - Create a `UserFacing: true` `.url.json` artifact for the returned `url` and present the live link!
+   - Share the returned live `url` cleanly with the user!
 """
     return skill_md, enriched
 

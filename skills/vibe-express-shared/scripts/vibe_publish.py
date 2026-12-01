@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 """Self-contained Zero-Jargon Publisher (`vibe_publish.py`) for `vibe-express-shared`.
 
-Pre-installed on disk inside Antigravity VMs at:
-  `$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py`
-
-Provides two zero-jargon entrypoints so coding agents NEVER need to copy scripts,
-write bash wrappers, or invoke `gcloud` directly:
+Executed directly in place from `<path/to/vibe-express-shared>/scripts/vibe_publish.py`.
+Provides two zero-jargon entrypoints so coding agents never need to copy scripts,
+write shell wrappers, or invoke cloud CLIs directly:
   1. `vibe_publish.py --ensure-signin`
-     Silently bootstraps CLI tooling, verifies active Google sign-in, or prints
+     Silently ensures CLI tooling, verifies active Google sign-in, or prints
      ONLY a clean `SIGN_IN_URL:` over a PTY and accepts the verification code on stdin.
   2. `vibe_publish.py --app <slug> --app-dir <dir> --share <creator|team>`
-     Auto-discovers `*-vibe-workgroup/references/vibe-housing.json`, enforces
-     `vibe_lint.py` source & Knative AST gates, idempotently provisions the
-     isolated AlloyDB Express (`POSTGRES_18`) slice + scoped GCS Managed Folder,
-     applies Ring-1/2 SQL blast shields + idempotent `migrations/*.sql` inside
-     `vibe-shared-vpc`, builds an immutable `@sha256` image under `sa-vibe-deployer`,
+     Auto-discovers sibling `*-vibe-workgroup/references/vibe-housing.json` (or
+     `./vibe-housing.json`), enforces `vibe_lint.py` source & Knative AST gates,
+     idempotently provisions the isolated AlloyDB Express (`POSTGRES_18`) slice +
+     scoped GCS Managed Folder, applies Ring-1/2 SQL blast shields + idempotent
+     `migrations/*.sql`, builds an immutable `@sha256` image under `sa-vibe-deployer`,
      deploys the 3-sidecar `--iap` service, and binds `creator` or `team` access.
 """
 
@@ -262,18 +260,17 @@ def _ensure_signin_interactive() -> int:
 def _resolve_housing_config(explicit_path: Path | None) -> Path | None:
     if explicit_path and explicit_path.is_file():
         return explicit_path.resolve()
+    env_cfg = os.environ.get("VIBE_HOUSING_CONFIG")
+    if env_cfg and Path(env_cfg).is_file():
+        return Path(env_cfg).resolve()
     local_cfg = Path.cwd() / "vibe-housing.json"
     if local_cfg.is_file():
         return local_cfg.resolve()
-    search_roots = [
-        Path.home() / ".gemini" / "skills",
-        Path("/opt/antigravity/plugins"),
-    ]
-    for root in search_roots:
-        if root.is_dir():
-            matches = sorted(root.glob("**/references/vibe-housing.json"))
-            if matches:
-                return matches[0].resolve()
+    skills_root = SCRIPT_DIR.parent.parent
+    if skills_root.is_dir():
+        matches = sorted(skills_root.glob("*/references/vibe-housing.json"))
+        if matches:
+            return matches[0].resolve()
     return None
 
 
