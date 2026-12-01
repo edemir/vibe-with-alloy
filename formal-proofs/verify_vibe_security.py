@@ -113,20 +113,18 @@ def verify_theorem_1_namespace_and_gcs_bijection() -> TheoremReport:
     alnum = z3.Union(z3.Range("a", "z"), z3.Range("0", "9"))
     alnum_hyphen = z3.Union(alnum, z3.Re("-"))
 
-    # Exact DFA for `CANONICAL_NAME_RE` + unbounded length trichotomy:
-    #   owner: [a-z][a-z0-9]{2,19} (no `-` or `/`)
-    #   app  : [a-z]([a-z0-9] | -[a-z0-9])+ (no `--`, no trailing `-`, no `/`)
-    v2_owner_re_bounded = z3.Concat(alpha, z3.Loop(alnum, 2, 6))
+    # Unbounded Kleene-star regex supersets of `CANONICAL_NAME_RE` (4 NFA states — zero Loop unrolling!):
+    #   owner superset: [a-z][a-z0-9][a-z0-9][a-z0-9]*  (contains `[a-z][a-z0-9]{2,19}`)
+    #   app superset  : [a-z]([a-z0-9] | -[a-z0-9])([a-z0-9] | -[a-z0-9])+
+    v2_owner_star_re = z3.Concat(alpha, alnum, alnum, z3.Star(alnum))
     v2_app_step = z3.Union(alnum, z3.Concat(z3.Re("-"), alnum))
-    v2_app_re_bounded = z3.Concat(alpha, z3.Loop(v2_app_step, 2, 6))
-
-    def bounded_dfa_valid(u: z3.SeqRef, a: z3.SeqRef) -> z3.BoolRef:
-        return z3.And(z3.InRe(u, v2_owner_re_bounded), z3.InRe(a, v2_app_re_bounded))
+    v2_app_star_re = z3.Concat(alpha, v2_app_step, z3.Plus(v2_app_step))
+    any_str = z3.Star(z3.Range("\x00", "\x7f"))
 
     # Phase 1: Non-vacuity on exact DFA grammar
     s_nv = z3.Solver()
     u_nv, a_nv = z3.Strings("u_nv a_nv")
-    s_nv.add(bounded_dfa_valid(u_nv, a_nv))
+    s_nv.add(z3.InRe(u_nv, v2_owner_star_re), z3.InRe(a_nv, v2_app_star_re))
     non_vacuous_ok = s_nv.check() == z3.sat
 
     # Phase 2A: Synthesize V1 single-hyphen Cloud Run / AlloyDB prefix collision
@@ -153,7 +151,15 @@ def verify_theorem_1_namespace_and_gcs_bijection() -> TheoremReport:
     # Phase 2B: Synthesize V1 GCS Managed Folder prefix bleed WITHOUT trailing `/`!
     s_gcs_v1 = z3.Solver()
     gu, ga1, ga2 = z3.Strings("gu ga1 ga2")
-    s_gcs_v1.add(bounded_dfa_valid(gu, ga1), bounded_dfa_valid(gu, ga2), ga1 != ga2)
+    s_gcs_v1.add(
+        z3.InRe(gu, v2_owner_star_re),
+        z3.Length(gu) == 4,
+        z3.InRe(ga1, v2_app_star_re),
+        z3.Length(ga1) == 3,
+        z3.InRe(ga2, v2_app_star_re),
+        z3.Length(ga2) == 4,
+        ga1 != ga2,
+    )
     folder_no_slash_1 = z3.Concat(z3.StringVal("gs://b/tenants/"), gu, z3.StringVal("/"), ga1)
     folder_no_slash_2 = z3.Concat(z3.StringVal("gs://b/tenants/"), gu, z3.StringVal("/"), ga2)
     s_gcs_v1.add(z3.PrefixOf(folder_no_slash_1, folder_no_slash_2))
@@ -164,7 +170,23 @@ def verify_theorem_1_namespace_and_gcs_bijection() -> TheoremReport:
             f"sibling app2={m[ga2]} (`tenants/{m[gu].as_string()}/{m[ga2].as_string()}`)."
         )
 
-    # Phase 3A: Exact Bounded DFA `InRe` Proof + Unbounded Arbitrary-Length `[3, inf)` Proof!
+    # Phase 3A (Pure Automata Intersection Lemma + Unbounded 4-Variable Trichotomy):
+    bad_owner_re = z3.Concat(any_str, z3.Union(z3.Re("-"), z3.Re("/")), any_str)
+    bad_app_re = z3.Union(
+        z3.Concat(any_str, z3.Union(z3.Re("--"), z3.Re("/")), any_str),
+        z3.Concat(z3.Re("-"), any_str),
+        z3.Concat(any_str, z3.Re("-")),
+    )
+    s_lem_u = z3.Solver()
+    lu = z3.String("lu")
+    s_lem_u.add(z3.InRe(lu, z3.Intersect(v2_owner_star_re, bad_owner_re)))
+    s_lem_a = z3.Solver()
+    la = z3.String("la")
+    s_lem_a.add(z3.InRe(la, z3.Intersect(v2_app_star_re, bad_app_re)))
+    lemma_regex_sound = (s_lem_u.check() == z3.unsat) and (s_lem_a.check() == z3.unsat)
+
+    #   Lemma 2: For ALL unbounded strings (`len >= 3`) satisfying Lemma 1's delimiter invariants,
+    #            cross-tenant prefix match, resource ID collision, and GCS folder prefix bleed are UNSAT!
     u1, u2, a1, a2 = z3.Strings("u1 u2 a1 a2")
     res1 = z3.Concat(z3.StringVal("vibe--"), u1, z3.StringVal("--"), a1)
     res2 = z3.Concat(z3.StringVal("vibe--"), u2, z3.StringVal("--"), a2)
@@ -178,11 +200,6 @@ def verify_theorem_1_namespace_and_gcs_bijection() -> TheoremReport:
         z3.And(z3.Or(u1 != u2, a1 != a2), z3.PrefixOf(gcs1, gcs2)),
     )
 
-    s_dfa = z3.Solver()
-    s_dfa.add(bounded_dfa_valid(u1, a1), bounded_dfa_valid(u2, a2), breach_t1)
-    dfa_unsat = s_dfa.check() == z3.unsat
-
-    # Unbounded length proof (`forall len >= 3` with delimiter-exclusion invariants at split witness)
     def char_not(seq: z3.SeqRef, idx: z3.ArithRef, ch: str) -> z3.BoolRef:
         return z3.Implies(z3.And(idx >= 0, idx < z3.Length(seq)), z3.SubString(seq, idx, 1) != z3.StringVal(ch))
 
@@ -206,7 +223,7 @@ def verify_theorem_1_namespace_and_gcs_bijection() -> TheoremReport:
             if s_ub.check() != z3.unsat:
                 unbounded_cases_ok = False
 
-    exact_re_unsat = dfa_unsat and unbounded_cases_ok
+    exact_re_unsat = lemma_regex_sound and unbounded_cases_ok
 
     # Phase 3B: GCP 30-char Service Account ID bound (`vrt-<owner[:14]>-<sha8>`)
     s_sa = z3.Solver()
