@@ -69,6 +69,7 @@ class TestSharedProjectImplementation(unittest.TestCase):
             REGION=ws["region"],
             RUNTIME_SA_EMAIL=ws["runtime_sa_email"],
             APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{ws['project_id']}/apps/dealdesk@sha256:1234",
+            DB_RUNTIME_ROLE=ws["db_runtime_role"],
             DB_RUNTIME_ROLE_URLENC=ws["db_runtime_role"].replace("@", "%40"),
         )
         violations = lint_service_manifest(rendered)
@@ -78,9 +79,10 @@ class TestSharedProjectImplementation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg_path = Path(tmp) / "vibe-housing.json"
             cfg_path.write_text(
-                '{"project_id":"acme-eu-vibe-host","region":"europe-west1",'
+                '{"project_id":"acme-eu-vibe-host","region":"europe-west2",'
                 '"state_bucket":"acme-eu-vibe-host-vibe-state","vpc_network":"eu-vibe-vpc",'
-                '"vpc_subnet":"eu-egress-snet","org_tag_namespace":"987654321"}',
+                '"vpc_subnet":"eu-egress-snet","org_tag_namespace":"acme-eu-vibe-host",'
+                '"workforce_pool_id":"google-workspace"}',
                 encoding="utf-8",
             )
             spec = build_workspace_spec(
@@ -90,14 +92,15 @@ class TestSharedProjectImplementation(unittest.TestCase):
                 housing_config_path=cfg_path,
             )
             self.assertEqual(spec.project_id, "acme-eu-vibe-host")
-            self.assertEqual(spec.region, "europe-west1")
+            self.assertEqual(spec.region, "europe-west2")
             self.assertEqual(spec.state_bucket, "acme-eu-vibe-host-vibe-state")
             self.assertEqual(spec.vpc_network, "eu-vibe-vpc")
             self.assertEqual(spec.vpc_subnet, "eu-egress-snet")
+            self.assertEqual(spec.builder_principal, "user:claire@acme.com")
             self.assertTrue(spec.runtime_sa_email.endswith("@acme-eu-vibe-host.iam.gserviceaccount.com"))
             self.assertTrue(spec.gcs_managed_folder.startswith("gs://acme-eu-vibe-host-vibe-state/tenants/"))
             iam = generate_iam_bindings(spec)
-            self.assertIn("987654321/vibe-owner", iam["resource_tags"])
+            self.assertIn("acme-eu-vibe-host/vibe-owner", iam["resource_tags"])
 
     def test_vibe_lint_catches_connection_storm_and_missing_iap(self) -> None:
         bad_yaml = """

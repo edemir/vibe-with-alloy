@@ -6,3 +6,11 @@ venv/
 evals/live_runs/
 *.dump
 .env
+**/.terraform/
+**/.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+vibe-housing.json
+
+

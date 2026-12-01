@@ -256,13 +256,17 @@ CREATE EVENT TRIGGER vibe_enforce_table_shields
 
 -- 8. Scoped Role Provisioning Template (Parameterized by vibe-provisioner)
 -- Budget: Runtime <= 135 + Builder <= 15 + Maintenance <= 5 = 155 <= 197 usable connections (<200 cap).
+-- Note: Omit redundant `NOSUPERUSER` keyword — on AlloyDB PG 18, `alloydbsuperuser` is a managed
+-- `CREATEROLE` role (non-`rolsuper`), so specifying `NOSUPERUSER` in `CREATE/ALTER ROLE` raises
+-- `Only roles with the SUPERUSER attribute may change the SUPERUSER attribute`.
 --
--- ALTER ROLE :"builder_role" CONNECTION LIMIT 15 NOSUPERUSER NOCREATEROLE NOCREATEDB;
+-- CREATE ROLE :"builder_role" LOGIN NOCREATEROLE NOCREATEDB CONNECTION LIMIT 15;
 -- GRANT USAGE, CREATE ON SCHEMA public, _vibe_recycle_bin TO :"builder_role";
 --
--- ALTER ROLE :"runtime_role" CONNECTION LIMIT 135 NOSUPERUSER NOCREATEROLE NOCREATEDB;
+-- ALTER ROLE :"runtime_role" CONNECTION LIMIT 135;
 -- ALTER ROLE :"runtime_role" SET idle_in_transaction_session_timeout = '15s';
 -- ALTER ROLE :"runtime_role" SET statement_timeout = '30s';
 -- GRANT USAGE ON SCHEMA public TO :"runtime_role";
 -- ALTER DEFAULT PRIVILEGES FOR ROLE :"builder_role" IN SCHEMA public
 --     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"runtime_role";
+

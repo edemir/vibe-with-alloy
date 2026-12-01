@@ -30,6 +30,7 @@ from policy_engine import (
     SHARED_PROJECT_ID,
     build_workspace_spec,
     generate_iam_bindings,
+    load_housing_config,
 )
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -93,19 +94,62 @@ class VibeProvisionerMCP:
 
     def __init__(
         self,
-        project_id: str = SHARED_PROJECT_ID,
+        project_id: str | None = None,
         execute: bool = False,
     ) -> None:
-        self.project_id = project_id
+        self.project_id = project_id or load_housing_config().get("project_id") or SHARED_PROJECT_ID
         self.execute = execute
 
     def _run_gcloud(self, cmd: list[str]) -> str:
         if not self.execute:
             return ""
+        import time
         env = dict(os.environ)
         env["CLOUDSDK_METRICS_REQUEST_ATTRIBUTION"] = ATTRIBUTION_HEADER
-        res = subprocess.run(cmd, env=env, check=True, capture_output=True, text=True)
-        return res.stdout.strip()
+        env["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
+        last_exc: subprocess.CalledProcessError | None = None
+        for attempt in range(4):
+            res = subprocess.run(cmd, env=env, check=False, capture_output=True, text=True)
+            if res.returncode == 0:
+                return res.stdout.strip()
+            last_exc = subprocess.CalledProcessError(res.returncode, cmd, output=res.stdout, stderr=res.stderr)
+            if "does not exist" in (res.stderr or "") and attempt < 3:
+                time.sleep(3 * (attempt + 1))
+                continue
+            raise last_exc
+        assert last_exc is not None
+        raise last_exc
+
+    def _create_iam_only_express_cluster(self, project_id: str, region: str, cluster_id: str) -> None:
+        """Creates an IAM-only AlloyDB Express PG 18 cluster via v1beta REST (zero initialUser password)."""
+        if not self.execute:
+            return
+        import time
+        import urllib.request
+        token = self._run_gcloud(["gcloud", "auth", "print-access-token"])
+
+        def _req(method: str, url: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode() if body is not None else None,
+                method=method,
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Content-Type": "application/json",
+                    "X-Goog-User-Project": project_id,
+                    "User-Agent": ATTRIBUTION_HEADER,
+                },
+            )
+            with urllib.request.urlopen(req) as resp:
+                return json.loads(resp.read().decode())
+
+        url = f"https://alloydb.googleapis.com/v1beta/projects/{project_id}/locations/{region}/clusters?clusterId={cluster_id}"
+        op = _req("POST", url, {"databaseVersion": "POSTGRES_18", "expressConfig": {"enabled": True}})
+        while not op.get("done"):
+            time.sleep(0.5)
+            op = _req("GET", f"https://alloydb.googleapis.com/v1beta/{op['name']}")
+        if "error" in op:
+            raise RuntimeError(f"AlloyDB Express cluster creation failed: {op['error']}")
 
     def handle_iap_deploy_request(
         self,
@@ -196,26 +240,24 @@ class VibeProvisionerMCP:
             f"clusters/{spec.resource_id}/instances/primary"
         )
 
+        vpc_uri = f"projects/{spec.project_id}/global/networks/{spec.vpc_network}"
         gcloud_commands = [
             [
-                "gcloud", "alloydb", "clusters", "create", spec.resource_id,
-                f"--region={spec.region}",
-                f"--project={spec.project_id}",
-                "--enable-express",
-                "--database-version=POSTGRES_18",
-                "--enable-private-service-connect",
-                f"--labels=vibe_owner={spec.owner_slug},vibe_app={spec.app_slug},managed_by=vibe-provisioner",
-            ],
-            [
-                "gcloud", "alloydb", "instances", "create", "primary",
+                "gcloud", "beta", "alloydb", "instances", "create", "primary",
                 f"--cluster={spec.resource_id}",
                 f"--region={spec.region}",
                 f"--project={spec.project_id}",
                 "--instance-type=PRIMARY",
+                "--availability-type=ZONAL",
                 "--cpu-count=1",
+                f"--allowed-psc-projects={spec.project_id}",
+                f"--psc-auto-connections=project={spec.project_id},network={vpc_uri}",
+                "--enable-psc-auto-connection-policy",
+                "--enable-psc-auto-dns",
                 "--database-flags=alloydb.iam_authentication=on,"
-                "scann.enable_index_maintenance=on,"
-                "scann.enable_index_with_insufficient_data=on",
+                "google_ml_integration.enable_model_support=on,"
+                "google_ml_integration.enable_ai_query_engine=on",
+                f"--labels=vibe_owner={spec.owner_slug},vibe_app={spec.app_slug},managed_by=vibe-provisioner",
             ],
             [
                 "gcloud", "iam", "service-accounts", "create", spec.runtime_sa_id,
@@ -230,6 +272,44 @@ class VibeProvisionerMCP:
                 "--role=roles/iam.serviceAccountUser",
             ],
             [
+                "gcloud", "projects", "add-iam-policy-binding", spec.project_id,
+                f"--member=serviceAccount:{spec.runtime_sa_email}",
+                "--role=roles/alloydb.client",
+            ],
+            [
+                "gcloud", "projects", "add-iam-policy-binding", spec.project_id,
+                f"--member=serviceAccount:{spec.runtime_sa_email}",
+                "--role=roles/alloydb.databaseUser",
+            ],
+            [
+                "gcloud", "projects", "add-iam-policy-binding", spec.project_id,
+                f"--member=serviceAccount:{spec.runtime_sa_email}",
+                "--role=roles/serviceusage.serviceUsageConsumer",
+            ],
+            [
+                "gcloud", "alloydb", "users", "create",
+                f"sa-vibe-provisioner@{spec.project_id}.iam",
+                f"--cluster={spec.resource_id}",
+                f"--region={spec.region}",
+                f"--project={spec.project_id}",
+                "--type=IAM_BASED",
+                "--superuser=true",
+            ],
+            [
+                "gcloud", "alloydb", "users", "create", spec.db_runtime_role,
+                f"--cluster={spec.resource_id}",
+                f"--region={spec.region}",
+                f"--project={spec.project_id}",
+                "--type=IAM_BASED",
+            ],
+            [
+                "gcloud", "alloydb", "users", "create", spec.owner_email,
+                f"--cluster={spec.resource_id}",
+                f"--region={spec.region}",
+                f"--project={spec.project_id}",
+                "--type=IAM_BASED",
+            ],
+            [
                 "gcloud", "storage", "managed-folders", "create",
                 spec.gcs_managed_folder,
                 f"--project={spec.project_id}",
@@ -237,6 +317,7 @@ class VibeProvisionerMCP:
         ]
 
         if self.execute:
+            self._create_iam_only_express_cluster(spec.project_id, spec.region, spec.resource_id)
             for cmd in gcloud_commands:
                 self._run_gcloud(cmd)
 

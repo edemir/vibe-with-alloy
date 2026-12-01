@@ -31,7 +31,7 @@ spec:
             - containerPort: 8080
           env:
             - name: DATABASE_URL
-              value: "postgresql://${DB_RUNTIME_ROLE_URLENC}@127.0.0.1:6432/postgres?connect_timeout=35&pgbouncer=true"
+              value: "postgresql://${DB_RUNTIME_ROLE_URLENC}@127.0.0.1:6432/postgres?connect_timeout=35"
             - name: VIBE_PROJECT_ID
               value: "${PROJECT_ID}"
             - name: VIBE_STATE_FOLDER
@@ -52,6 +52,8 @@ spec:
               value: "127.0.0.1"
             - name: DB_PORT
               value: "5432"
+            - name: DB_USER
+              value: "${DB_RUNTIME_ROLE}"
             - name: LISTEN_ADDR
               value: "127.0.0.1"
             - name: LISTEN_PORT
@@ -70,6 +72,12 @@ spec:
               value: "35"
             - name: QUERY_WAIT_TIMEOUT
               value: "35"
+          startupProbe:
+            httpGet:
+              path: /startup
+              port: 9091
+            periodSeconds: 2
+            failureThreshold: 15
 
         - name: alloydb-proxy
           image: gcr.io/alloydb-connectors/alloydb-auth-proxy:latest
@@ -79,3 +87,14 @@ spec:
             - "--auto-iam-authn"
             - "--address=127.0.0.1"
             - "--port=5432"
+            - "--health-check"
+            - "--http-address=0.0.0.0"
+            - "--http-port=9090"
+          startupProbe:
+            httpGet:
+              path: /startup
+              port: 9090
+            periodSeconds: 2
+            failureThreshold: 20
+
+

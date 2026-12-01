@@ -27,7 +27,7 @@ def render_valid_manifest(
     email: str,
     app_name: str,
     region: str = "us-west1",
-    project_id: str = "prj-vibe-factory",
+    project_id: str | None = None,
 ) -> str:
     spec = build_workspace_spec(email, "sub-test", app_name, region=region, project_id=project_id)
     return string.Template(SERVICE_TMPL.read_text(encoding="utf-8")).safe_substitute(
@@ -41,6 +41,7 @@ def render_valid_manifest(
         REGION=spec.region,
         RUNTIME_SA_EMAIL=spec.runtime_sa_email,
         APP_IMAGE_DIGEST=f"{region}-docker.pkg.dev/{spec.project_id}/vibe-apps/{spec.resource_id}:latest",
+        DB_RUNTIME_ROLE=spec.db_runtime_role,
         DB_RUNTIME_ROLE_URLENC=spec.db_runtime_role.replace("@", "%40"),
     )
 

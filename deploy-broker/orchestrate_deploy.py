@@ -203,8 +203,13 @@ def pin_image_digest_ast(manifest_text: str, image_with_digest: str) -> str:
 def _run_cmd(cmd: list[str], cwd: Path, env: dict[str, str], apply: bool) -> str:
     if not apply:
         return ""
-    res = subprocess.run(cmd, cwd=str(cwd), env=env, check=True, capture_output=True, text=True)
+    res = subprocess.run(cmd, cwd=str(cwd), env=env, check=False, capture_output=True, text=True)
+    if res.returncode != 0:
+        if res.stderr.strip():
+            print(res.stderr.strip(), file=sys.stderr)
+        raise subprocess.CalledProcessError(res.returncode, cmd, output=res.stdout, stderr=res.stderr)
     return res.stdout.strip()
+
 
 
 def orchestrate_deploy(
@@ -215,7 +220,7 @@ def orchestrate_deploy(
     app_dir: Path,
     service_yaml_path: Path,
     region: str = "us-west1",
-    project_id: str = SHARED_PROJECT_ID,
+    project_id: str | None = None,
     mode: str = "broker",
     image_digest: str | None = None,
     migrations_dir: Path | None = None,

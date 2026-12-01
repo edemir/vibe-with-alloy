@@ -136,7 +136,12 @@ def build_workspace_spec(
     housing_config_path: Path | None = None,
 ) -> VibeWorkspaceSpec:
     """Constructs all canonical names and scoped principals for a Housing Project app."""
-    cfg = load_housing_config(housing_config_path)
+    raw_cfg = load_housing_config(housing_config_path)
+    cfg = (
+        raw_cfg
+        if (not project_id or raw_cfg.get("project_id") == project_id.strip().lower())
+        else {}
+    )
 
     resolved_project = validate_project_id(
         project_id or cfg.get("project_id") or SHARED_PROJECT_ID
@@ -146,7 +151,8 @@ def build_workspace_spec(
         resolved_project, explicit_bucket=state_bucket or cfg.get("state_bucket")
     )
     resolved_vpc = (vpc_network or cfg.get("vpc_network") or "vibe-shared-vpc").strip()
-    resolved_subnet = (vpc_subnet or cfg.get("vpc_subnet") or f"vibe-egress-{resolved_region}").strip()
+    cfg_subnet = cfg.get("vpc_subnet") if (not region or cfg.get("region") == resolved_region) else None
+    resolved_subnet = (vpc_subnet or cfg_subnet or f"vibe-egress-{resolved_region}").strip()
     resolved_tag_ns = (org_tag_namespace or cfg.get("org_tag_namespace") or ORG_TAG_NAMESPACE).strip()
     resolved_pool = (workforce_pool_id or cfg.get("workforce_pool_id") or DEFAULT_WORKFORCE_POOL).strip()
 
@@ -161,10 +167,14 @@ def build_workspace_spec(
     runtime_sa_id = f"vrt-{owner_slug[:14]}-{pair_hash8}"
     runtime_sa_email = f"{runtime_sa_id}@{resolved_project}.iam.gserviceaccount.com"
 
-    builder_principal = (
-        f"principal://iam.googleapis.com/locations/global/"
-        f"workforcePools/{resolved_pool}/subject/{workforce_sub}"
-    )
+    clean_email = authenticated_email.strip().lower()
+    if resolved_pool in ("google-workspace", "workspace", "direct"):
+        builder_principal = f"user:{clean_email}"
+    else:
+        builder_principal = (
+            f"principal://iam.googleapis.com/locations/global/"
+            f"workforcePools/{resolved_pool}/subject/{workforce_sub}"
+        )
 
     return VibeWorkspaceSpec(
         project_id=resolved_project,

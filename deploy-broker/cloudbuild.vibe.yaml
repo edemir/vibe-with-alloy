@@ -16,7 +16,7 @@ substitutions:
 
 options:
   logging: CLOUD_LOGGING_ONLY
-  defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET
+
 
 steps:
   # Stage 1 & 2: Tenant Admission (T1/T2), Static Policy Gate (`vibe_lint.py`),

@@ -9,25 +9,40 @@ variable "project_id" {
 }
 
 variable "org_id" {
-  description = "Google Cloud Organization ID (numeric, e.g. '123456789012') owning immutable Resource Manager Tags."
+  description = "Optional Google Cloud Organization ID (numeric, e.g. '123456789012'). Required only when `tag_parent_project = false`."
   type        = string
+  default     = ""
+}
 
-  validation {
-    condition     = can(regex("^[0-9]{6,25}$", var.org_id))
-    error_message = "org_id must be a numeric Google Cloud Organization ID."
-  }
+variable "tag_parent_project" {
+  description = "Parent immutable `vibe-owner` and `vibe-app` TagKeys directly to `projects/<project_id>` so Project Owners do not need Organization-wide `roles/resourcemanager.tagAdmin`."
+  type        = bool
+  default     = true
 }
 
 variable "org_tag_namespace" {
-  description = "Organization Tag namespace prefix (typically the numeric org_id or org short name) used in IAM `resource.matchTag`."
+  description = "Tag namespace prefix (`<project_id>` when project-parented, or `<org_id>` when org-parented) used in IAM `resource.matchTag`."
   type        = string
   default     = ""
 }
 
 variable "region" {
-  description = "Primary GCP region for Cloud Run, Artifact Registry, GCS, and AlloyDB Express clusters."
+  description = "Primary GCP region for Cloud Run, Artifact Registry, GCS, and AlloyDB Express clusters (must be an AlloyDB Express-supported region such as us-west1, europe-west2, asia-southeast1)."
   type        = string
   default     = "us-west1"
+
+  validation {
+    condition = contains([
+      "us-west1",
+      "europe-west2",
+      "asia-east1",
+      "asia-east2",
+      "asia-northeast1",
+      "asia-southeast1",
+      "australia-southeast1",
+    ], var.region)
+    error_message = "AlloyDB Express currently supports: us-west1, europe-west2, asia-east1, asia-east2, asia-northeast1, asia-southeast1, australia-southeast1 (choosing an unsupported region like us-central1 fails with 'Failed to perform tenant project creation')."
+  }
 }
 
 variable "vpc_network_name" {
@@ -71,3 +86,16 @@ variable "enforce_project_org_policies" {
   type        = bool
   default     = true
 }
+
+variable "enable_iam_deny_policy" {
+  description = "Attach IAM v2 Deny Policy blocking non-broker Cloud Build/IAM/Tag writes (Theorem T7). Requires Organization-level `roles/iam.denyAdmin` (`roles/owner` on a project cannot grant `denyAdmin`)."
+  type        = bool
+  default     = false
+}
+
+variable "admin_exception_principals" {
+  description = "Optional IAM v2 principal URIs (e.g. 'principal://goog/subject/admin@example.com') exempted from the project IAM Deny Policy for break-glass/bootstrap administration."
+  type        = list(string)
+  default     = []
+}
+

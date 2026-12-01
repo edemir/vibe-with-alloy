@@ -50,7 +50,12 @@ def compute_spec(
     vpc_subnet: str | None = None,
     housing_config: Path | None = None,
 ) -> dict[str, str]:
-    cfg = _load_housing_json(housing_config)
+    raw_cfg = _load_housing_json(housing_config)
+    cfg = (
+        raw_cfg
+        if (not project_id or raw_cfg.get("project_id") == project_id.strip().lower())
+        else {}
+    )
     resolved_project = (
         project_id
         or cfg.get("project_id")
@@ -74,7 +79,8 @@ def compute_spec(
     ).strip()
 
     resolved_vpc = (vpc_network or cfg.get("vpc_network") or "vibe-shared-vpc").strip()
-    resolved_subnet = (vpc_subnet or cfg.get("vpc_subnet") or f"vibe-egress-{resolved_region}").strip()
+    cfg_subnet = cfg.get("vpc_subnet") if (not region or cfg.get("region") == resolved_region) else None
+    resolved_subnet = (vpc_subnet or cfg_subnet or f"vibe-egress-{resolved_region}").strip()
 
     clean_email = email.strip().lower()
     local_part = clean_email.split("@", 1)[0]
