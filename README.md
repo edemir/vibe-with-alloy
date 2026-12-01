@@ -12,8 +12,9 @@ Pure declarative **Agent Skills** (`0` lines of Python or Shell inside either pl
 ### 1. For End Users / App Builders (`vibe-builder`)
 
 ```bash
+git clone --depth 1 https://github.com/edemir/vibe-with-alloy.git /tmp/vibe-with-alloy
 agy plugin install google-cloud-developer
-agy plugin install https://github.com/edemir/vibe-with-alloy/vibe-builder
+agy plugin install /tmp/vibe-with-alloy/vibe-builder
 ```
 
 *(Install alongside your organization's `<org>-vibe-workgroup` skill distributed by your Platform Admin so you can describe apps in plain English with zero project IDs or CLI flags.)*
@@ -21,8 +22,9 @@ agy plugin install https://github.com/edemir/vibe-with-alloy/vibe-builder
 ### 2. For Platform Admins / Server Setup (`vibe-server`)
 
 ```bash
+git clone --depth 1 https://github.com/edemir/vibe-with-alloy.git /tmp/vibe-with-alloy
 agy plugin install google-cloud-developer
-agy plugin install https://github.com/edemir/vibe-with-alloy/vibe-server
+agy plugin install /tmp/vibe-with-alloy/vibe-server
 ```
 
 Then ask your agent:

@@ -5,11 +5,13 @@ Pure declarative skills (`0` lines of Python, Shell, or Terraform) for building 
 ## Install in Antigravity (`agy`)
 
 ```bash
+git clone --depth 1 https://github.com/edemir/vibe-with-alloy.git /tmp/vibe-with-alloy
+
 # 1. Official Google Cloud CLI, auth & skill-discovery foundation
 agy plugin install google-cloud-developer
 
 # 2. End-user AlloyDB Express + Cloud Run vibe-coding skills
-agy plugin install https://github.com/edemir/vibe-with-alloy/vibe-builder
+agy plugin install /tmp/vibe-with-alloy/vibe-builder
 ```
 
 *(Combine with your organization's `<org>-vibe-workgroup` config skill authored by your Platform Admin via `vibe-server` so builders never have to specify project IDs, regions, or CLI flags.)*

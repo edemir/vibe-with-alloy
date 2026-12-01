@@ -5,11 +5,13 @@ Server-side Housing Project Terraform and `vibe-admin-bootstrap` skill (`0` line
 ## Install in Antigravity (`agy`)
 
 ```bash
+git clone --depth 1 https://github.com/edemir/vibe-with-alloy.git /tmp/vibe-with-alloy
+
 # 1. Official Google Cloud CLI, auth & Terraform foundation
 agy plugin install google-cloud-developer
 
 # 2. Platform-Admin Housing Project & workgroup-skill bootstrap plugin
-agy plugin install https://github.com/edemir/vibe-with-alloy/vibe-server
+agy plugin install /tmp/vibe-with-alloy/vibe-server
 ```
 
 ## What's Included
