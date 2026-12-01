@@ -225,6 +225,7 @@ resource "google_project_iam_member" "deployer_roles" {
 resource "google_project_iam_member" "provisioner_roles" {
   for_each = toset([
     "roles/alloydb.admin",
+    "roles/cloudbuild.builds.editor", # ONLY vibe-provisioner may submit Cloud Build jobs!
     "roles/iam.serviceAccountAdmin",
     "roles/resourcemanager.tagUser",
     "roles/storage.admin",
@@ -244,4 +245,33 @@ resource "google_project_iam_member" "day2_ops_roles" {
   project = var.project_id
   role    = each.value
   member  = "serviceAccount:${google_service_account.vibe_day2_ops.email}"
+}
+
+# 9. Hard IAM Deny Policy (Overrides any accidental project Allow grant — Theorem T7)
+# Blocks builders from calling `gcloud builds submit` directly (preventing `_OWNER_EMAIL`
+# substitution spoofing), opening `--allow-unauthenticated` (`services.setIamPolicy`),
+# or mutating `vibe-owner` Resource Manager Tags.
+resource "google_iam_deny_policy" "vibe_block_builder_escalation" {
+  provider     = google-beta
+  parent       = urlencode("cloudresourcemanager.googleapis.com/projects/${data.google_project.vibe_host.number}")
+  name         = "vibe-block-direct-build-and-iam-tamper"
+  display_name = "Block direct Cloud Build submission, IAP policy changes, and tag tampering"
+
+  rules {
+    description = "Only broker SAs may trigger Cloud Build, alter Cloud Run IAM, or mutate tags."
+    deny_rule {
+      denied_principals = ["principalSet://goog/public:all"]
+      exception_principals = [
+        "principal://iam.googleapis.com/projects/${data.google_project.vibe_host.number}/serviceAccounts/${google_service_account.vibe_provisioner.email}",
+        "principal://iam.googleapis.com/projects/${data.google_project.vibe_host.number}/serviceAccounts/${google_service_account.vibe_deployer.email}",
+        "principal://iam.googleapis.com/projects/${data.google_project.vibe_host.number}/serviceAccounts/${google_service_account.vibe_day2_ops.email}",
+      ]
+      denied_permissions = [
+        "cloudbuild.googleapis.com/builds.create",
+        "run.googleapis.com/services.setIamPolicy",
+        "cloudresourcemanager.googleapis.com/tagBindings.create",
+        "cloudresourcemanager.googleapis.com/tagBindings.delete",
+      ]
+    }
+  }
 }

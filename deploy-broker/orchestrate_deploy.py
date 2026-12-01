@@ -1,26 +1,15 @@
 #!/usr/bin/env python3
 """Governed 6-Stage Deployment Orchestrator (`orchestrate_deploy.py`).
 
-Bridges `edemir/vibe-with-alloy` security invariants (Z3 Theorems T1-T6) with
+Bridges `edemir/vibe-with-alloy` security invariants (Z3 Theorems T1-T7) with
 official `google/skills` execution primitives (`gcloud`, Cloud Build, Cloud Run,
 AlloyDB QueryData, and GCS) WITHOUT granting builders project-wide admin IAM.
 
-Deployment Modes:
-  - `--mode=broker` (Default — Enterprise Shared Project `prj-vibe-factory`):
-      Runs inside Cloud Build / GitHub Actions under `sa-vibe-deployer`. Re-verifies
-      that the OIDC-authenticated caller owns the exact `vibe--<owner_slug>--<app_slug>`
-      namespace, Runtime SA, and GCS Managed Folder before deploying.
-  - `--mode=direct` (Single-Owner Personal Sandbox Project):
-      Runs from a developer Devbox using personal GCP credentials while still
-      enforcing all static policy, secret-scan, migration, and `@sha256` gates.
-
-Stages:
-  1. Identity & Namespace Admission (`T1` / `T2` Cross-Tenant Guard)
-  2. Static Policy Gate (`vibe_lint.py`) + Credential Secret Scan (`google-cicd-deploy`)
-  3. Idempotent Workspace Provisioning (`vibe-provisioner`)
-  4. Ring-2 Pre-DDL Snapshot & Ordered SQL Migrations (`vibe_safe_migrate.sh`)
-  5. AlloyDB `QueryData` Context Set Validation & Registration (`context_set.json`)
-  6. Immutable Container Build (`@sha256` Pin) & `gcloud run services replace`
+Security Hardening (Zero Regex Scraping):
+  - Parses `service.yaml` into a strict AST via `parse_strict_knative_yaml()`
+    (rejecting duplicate keys, anchors `&`/`*`/`<<`, tabs, and multi-doc `---`).
+  - Mutates `app.image` on the parsed AST and emits canonical JSON-compatible
+    YAML 1.2 for `gcloud run services replace` (immune to string/key smuggling).
 """
 
 from __future__ import annotations
@@ -45,11 +34,16 @@ from policy_engine import (  # noqa: E402
     VibeWorkspaceSpec,
     build_workspace_spec,
 )
-from vibe_lint import lint_service_manifest, lint_source_tree  # noqa: E402
+from vibe_lint import (  # noqa: E402
+    ManifestParseError,
+    extract_container_env,
+    lint_service_manifest,
+    lint_source_tree,
+    parse_strict_knative_yaml,
+)
 
 ATTRIBUTION_HEADER = "agent-skills/1.0 (plugin:vibe-with-alloy)"
 
-# Secret scanner aligned with `google/skills` `google-cicd-deploy` mandatory check
 SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN\s+(RSA|EC|OPENSSH|PRIVATE)\s+KEY-----"),
      "SECRET_PRIVATE_KEY: Private cryptographic key detected in repository."),
@@ -88,42 +82,62 @@ class DeploymentReport:
 
 
 def verify_tenant_admission(spec: VibeWorkspaceSpec, manifest_text: str) -> list[str]:
-    """Stage 1 (`T1` & `T2` Enforcement): Proves `service.yaml` belongs strictly to `spec`."""
+    """Stage 1 (`T1`, `T2`, `T7` Enforcement): AST-level proof that `service.yaml` belongs to `spec`."""
     errors: list[str] = []
+    try:
+        doc = parse_strict_knative_yaml(manifest_text)
+    except (ManifestParseError, json.JSONDecodeError) as exc:
+        return [f"ADMISSION_INVALID_YAML: {exc}"]
 
-    name_m = re.search(r"^\s*name:\s*['\"]?([^\s#'\"]+)", manifest_text, re.M)
-    if not name_m or name_m.group(1) != spec.resource_id:
-        found = name_m.group(1) if name_m else "<missing>"
+    metadata = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+    svc_name = str(metadata.get("name", ""))
+    if svc_name != spec.resource_id:
         errors.append(
             f"ADMISSION_NAMESPACE_MISMATCH: Caller {spec.owner_email} is only authorized for "
-            f"service `{spec.resource_id}`, but manifest declares `{found}`."
+            f"service `{spec.resource_id}`, but `metadata.name` is `{svc_name or '<missing>'}`."
         )
 
-    sa_m = re.search(r"^\s*serviceAccountName:\s*['\"]?([^\s#'\"]+)", manifest_text, re.M)
-    if not sa_m or sa_m.group(1) != spec.runtime_sa_email:
-        found = sa_m.group(1) if sa_m else "<missing>"
+    svc_spec = doc.get("spec") if isinstance(doc.get("spec"), dict) else {}
+    tmpl = svc_spec.get("template") if isinstance(svc_spec.get("template"), dict) else {}
+    pod_spec = tmpl.get("spec") if isinstance(tmpl.get("spec"), dict) else {}
+
+    sa_name = str(pod_spec.get("serviceAccountName", ""))
+    if sa_name != spec.runtime_sa_email:
         errors.append(
             f"ADMISSION_SA_IMPERSONATION_BLOCKED: Caller may ONLY attach `{spec.runtime_sa_email}`, "
-            f"not `{found}` (enforces Z3 Theorem T2)."
+            f"not `{sa_name or '<missing>'}` (enforces Z3 Theorem T2)."
         )
+
+    containers = pod_spec.get("containers") if isinstance(pod_spec.get("containers"), list) else []
+    by_name: dict[str, dict[str, Any]] = {}
+    for c in containers:
+        if isinstance(c, dict) and "name" in c:
+            cname = str(c["name"])
+            if cname in by_name:
+                errors.append(f"ADMISSION_DUPLICATE_CONTAINER: Duplicate container `{cname}`.")
+            by_name[cname] = c
+
+    app_env = extract_container_env(by_name.get("app", {}))
+    proxy_args = [str(a) for a in (by_name.get("alloydb-proxy", {}).get("args") or [])]
 
     expected_cluster_uri = (
         f"projects/{spec.project_id}/locations/{spec.region}/"
         f"clusters/{spec.resource_id}/instances/primary"
     )
-    if expected_cluster_uri not in manifest_text:
+    if expected_cluster_uri not in proxy_args:
         errors.append(
-            f"ADMISSION_CLUSTER_MISMATCH: AlloyDB Auth Proxy must target `{expected_cluster_uri}`."
+            f"ADMISSION_CLUSTER_MISMATCH: `alloydb-proxy.args` must target `{expected_cluster_uri}`."
         )
 
-    if spec.gcs_managed_folder not in manifest_text:
+    if app_env.get("VIBE_STATE_FOLDER") != spec.gcs_managed_folder:
         errors.append(
-            f"ADMISSION_GCS_FOLDER_MISMATCH: Manifest must scope `VIBE_STATE_FOLDER` to "
+            f"ADMISSION_GCS_FOLDER_MISMATCH: `app` env `VIBE_STATE_FOLDER` must equal "
             f"`{spec.gcs_managed_folder}`."
         )
 
+    db_url = app_env.get("DATABASE_URL", "")
     expected_role_enc = urllib.parse.quote(spec.db_runtime_role, safe="")
-    if expected_role_enc not in manifest_text and spec.db_runtime_role not in manifest_text:
+    if f"://{expected_role_enc}@" not in db_url and f"://{spec.db_runtime_role}@" not in db_url:
         errors.append(
             f"ADMISSION_DB_ROLE_MISMATCH: `DATABASE_URL` must authenticate as `{spec.db_runtime_role}`."
         )
@@ -162,9 +176,7 @@ def validate_context_set(context_set_path: Path) -> list[str]:
 
     for required_key in ("templates", "facets", "value_searches"):
         if required_key not in raw or not isinstance(raw[required_key], list):
-            errors.append(
-                f"CONTEXT_SET_MISSING_SECTION: `{required_key}` must be a JSON array."
-            )
+            errors.append(f"CONTEXT_SET_MISSING_SECTION: `{required_key}` must be a JSON array.")
 
     raw_text = json.dumps(raw)
     if re.search(r"CREATE\s+EXTENSION[^;]*alloydb_ai_nl|alloydb_ai_nl\.", raw_text, re.I):
@@ -173,15 +185,19 @@ def validate_context_set(context_set_path: Path) -> list[str]:
     return errors
 
 
-def pin_image_digest(manifest_text: str, image_with_digest: str) -> str:
-    """Replaces the `app` container `image:` line with the immutable `@sha256:...` digest."""
-    pattern = re.compile(
-        r"(-\s+name:\s*app\s*\n\s+image:\s*)(['\"]?)([^\s'\"]+)(['\"]?)",
-        re.M,
-    )
-    if not pattern.search(manifest_text):
-        raise ValueError("Could not locate `app` container `image:` field in service.yaml")
-    return pattern.sub(rf'\1"{image_with_digest}"', manifest_text, count=1)
+def pin_image_digest_ast(manifest_text: str, image_with_digest: str) -> str:
+    """Mutates `app.image` on the parsed AST and emits canonical JSON (valid YAML 1.2)."""
+    doc = parse_strict_knative_yaml(manifest_text)
+    containers = doc["spec"]["template"]["spec"]["containers"]
+    matched = False
+    for c in containers:
+        if isinstance(c, dict) and c.get("name") == "app":
+            c["image"] = image_with_digest
+            matched = True
+            break
+    if not matched:
+        raise ValueError("Could not locate container `name: app` in service.yaml AST.")
+    return json.dumps(doc, indent=2) + "\n"
 
 
 def _run_cmd(cmd: list[str], cwd: Path, env: dict[str, str], apply: bool) -> str:
@@ -219,9 +235,7 @@ def orchestrate_deploy(
 
     manifest_text = service_yaml_path.read_text(encoding="utf-8")
 
-    # ------------------------------------------------------------------
-    # Stage 1: Tenant Identity & Namespace Admission (`T1` / `T2`)
-    # ------------------------------------------------------------------
+    # Stage 1: AST Tenant Identity & Namespace Admission (`T1`, `T2`, `T7`)
     admission_errors = verify_tenant_admission(spec, manifest_text)
     if admission_errors:
         errors.extend(admission_errors)
@@ -235,13 +249,11 @@ def orchestrate_deploy(
         OrchestrationStage(
             "1_tenant_admission",
             "PASSED",
-            f"Verified OIDC owner `{spec.owner_email}` matches `{spec.resource_id}` and `{spec.runtime_sa_email}`.",
+            f"AST verified OIDC owner `{spec.owner_email}` matches `{spec.resource_id}` and `{spec.runtime_sa_email}`.",
         )
     )
 
-    # ------------------------------------------------------------------
-    # Stage 2: Static Policy Gate (`vibe_lint.py`) + Secret Scan
-    # ------------------------------------------------------------------
+    # Stage 2: AST Policy Gate (`vibe_lint.py`) + Secret Scan
     src_dir = app_dir / "src" if (app_dir / "src").exists() else app_dir
     lint_violations = (
         lint_service_manifest(manifest_text)
@@ -260,16 +272,14 @@ def orchestrate_deploy(
         OrchestrationStage(
             "2_policy_and_secret_gate",
             "PASSED",
-            "Passed `vibe_lint.py` (IAP, PgBouncer <=135, shallow probe, zero BYTEA/pingers) + secret scan.",
+            "Passed AST `vibe_lint.py` + credential secret scan.",
         )
     )
 
     gcloud_env = dict(os.environ)
     gcloud_env["CLOUDSDK_METRICS_REQUEST_ATTRIBUTION"] = ATTRIBUTION_HEADER
 
-    # ------------------------------------------------------------------
-    # Stage 3: Idempotent Workspace Provisioning (`vibe-provisioner`)
-    # ------------------------------------------------------------------
+    # Stage 3: Idempotent Workspace Provisioning Check
     prov_cmds = [
         [
             "gcloud", "alloydb", "clusters", "describe", spec.resource_id,
@@ -284,14 +294,12 @@ def orchestrate_deploy(
         OrchestrationStage(
             "3_workspace_provision_check",
             "EXECUTED" if apply else "PLANNED",
-            f"Ensures Express cluster `{spec.resource_id}`, Ring-1 V2 SQL shield, and `{spec.gcs_managed_folder}` exist.",
+            f"Ensures Express cluster `{spec.resource_id}`, Ring-1/2 SQL shields, and `{spec.gcs_managed_folder}` exist.",
             commands=prov_cmds,
         )
     )
 
-    # ------------------------------------------------------------------
     # Stage 4: Ring-2 Pre-DDL Snapshot & Ordered SQL Migrations
-    # ------------------------------------------------------------------
     mig_dir = migrations_dir or (app_dir / "migrations")
     sql_files = sorted(mig_dir.glob("*.sql")) if mig_dir.exists() else []
     safe_migrate_script = REPO_ROOT / "skills" / "vibe-express-shared" / "scripts" / "vibe_safe_migrate.sh"
@@ -303,18 +311,14 @@ def orchestrate_deploy(
             OrchestrationStage(
                 "4_ring2_safe_migrations",
                 "EXECUTED" if apply else "PLANNED",
-                f"Applies {len(sql_files)} SQL migration(s) via `vibe_safe_migrate.sh` (zstd pre-DDL dump -> GCS).",
+                f"Applies {len(sql_files)} SQL migration(s) via `vibe_safe_migrate.sh`.",
                 commands=mig_cmds,
             )
         )
     else:
-        stages.append(
-            OrchestrationStage("4_ring2_safe_migrations", "SKIPPED", "No SQL files in `migrations/`.")
-        )
+        stages.append(OrchestrationStage("4_ring2_safe_migrations", "SKIPPED", "No SQL files in `migrations/`."))
 
-    # ------------------------------------------------------------------
     # Stage 5: AlloyDB `QueryData` Context Set Validation & Upload
-    # ------------------------------------------------------------------
     ctx_file = context_set_path or (app_dir / "context_set.json")
     if ctx_file.exists():
         ctx_errors = validate_context_set(ctx_file)
@@ -327,30 +331,22 @@ def orchestrate_deploy(
                 pinned_image_digest="", stages=stages, errors=errors,
             )
         ctx_gcs_uri = f"{spec.gcs_managed_folder}context/context_set.json"
-        ctx_cmds = [
-            ["gcloud", "storage", "cp", str(ctx_file), ctx_gcs_uri, f"--project={spec.project_id}"],
-        ]
+        ctx_cmds = [["gcloud", "storage", "cp", str(ctx_file), ctx_gcs_uri, f"--project={spec.project_id}"]]
         for cmd in ctx_cmds:
             _run_cmd(cmd, app_dir, gcloud_env, apply)
         stages.append(
             OrchestrationStage(
                 "5_querydata_context_set",
                 "EXECUTED" if apply else "PLANNED",
-                f"Validated `QueryData` Context Set (`templates`, `facets`, `value_searches`) -> `{ctx_gcs_uri}`.",
+                f"Validated `QueryData` Context Set -> `{ctx_gcs_uri}`.",
                 commands=ctx_cmds,
             )
         )
     else:
-        stages.append(
-            OrchestrationStage("5_querydata_context_set", "SKIPPED", "No `context_set.json` present.")
-        )
+        stages.append(OrchestrationStage("5_querydata_context_set", "SKIPPED", "No `context_set.json` present."))
 
-    # ------------------------------------------------------------------
-    # Stage 6: Immutable Image Build (`@sha256`) & Cloud Run Rollout
-    # ------------------------------------------------------------------
-    repo_image_base = (
-        f"{spec.region}-docker.pkg.dev/{spec.project_id}/vibe-apps/{spec.resource_id}"
-    )
+    # Stage 6: Immutable Image Build (`@sha256`) & Canonical AST Cloud Run Rollout
+    repo_image_base = f"{spec.region}-docker.pkg.dev/{spec.project_id}/vibe-apps/{spec.resource_id}"
     build_cmd = [
         "gcloud", "builds", "submit", str(app_dir),
         f"--project={spec.project_id}",
@@ -365,8 +361,8 @@ def orchestrate_deploy(
         digest = image_digest or "sha256:0000000000000000000000000000000000000000000000000000000000000000"
         pinned_image = f"{repo_image_base}@{digest}" if "@" not in digest else digest
 
-    pinned_manifest = pin_image_digest(manifest_text, pinned_image)
-    rendered_manifest_path = app_dir / ".vibe.service.pinned.yaml"
+    pinned_manifest = pin_image_digest_ast(manifest_text, pinned_image)
+    rendered_manifest_path = app_dir / ".vibe.service.pinned.json"
     if apply:
         rendered_manifest_path.write_text(pinned_manifest, encoding="utf-8")
 
@@ -389,7 +385,7 @@ def orchestrate_deploy(
         OrchestrationStage(
             "6_build_and_cloud_run_rollout",
             "EXECUTED" if apply else "PLANNED",
-            f"Pinned immutable digest `{pinned_image}` and rolled out IAP-protected Cloud Run service `{spec.resource_id}`.",
+            f"Pinned immutable digest `{pinned_image}` in canonical AST and rolled out `{spec.resource_id}`.",
             commands=[build_cmd, deploy_cmd, url_cmd],
         )
     )

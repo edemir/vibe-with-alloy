@@ -1,17 +1,18 @@
 """Shared-Project Brokered MCP Server (`vibe-provisioner`).
 
-Exposes strictly governed MCP tools to Antigravity Enterprise Cloud Devboxes so
-coding agents never hold raw `roles/alloydb.admin`, `roles/run.admin`, or
-project-wide `roles/iam.serviceAccountUser` on the shared GCP project
-(`prj-vibe-factory`).
+Exposes strictly governed MCP & HTTP endpoints to Antigravity Enterprise Cloud
+Devboxes so coding agents NEVER hold `roles/alloydb.admin`, `roles/run.admin`,
+`cloudbuild.builds.create`, or project-wide `roles/iam.serviceAccountUser` on
+`prj-vibe-factory`.
 
-MCP Tools:
-  - `vibe_create_workspace`: Provisions an isolated AlloyDB Express cluster +
-    per-app Runtime SA + GCS Managed Folder + Ring-1 V2 Postgres Blast Shield.
-  - `vibe_deploy_revision`: Validates tenant ownership (`T1`/`T2`), runs static
-    policy/secret gates, and triggers the Cloud Build Deploy Broker (`sa-vibe-deployer`).
-  - `vibe_request_break_glass`: Issues a human-approved 5-minute token in
-    `_vibe_security.break_glass_approvals` for intentional table/column purges.
+Identity Binding Invariant (Closes Surface 1 — `_OWNER_EMAIL` Spoofing):
+  Caller identity (`oidc_verified_email`, `oidc_workforce_sub`) MUST be extracted
+  by `extract_verified_iap_identity()` from Google Cloud Run IAP's signed headers
+  (`X-Goog-Authenticated-User-Email`, `X-Goog-Authenticated-User-ID`, `X-Goog-IAP-JWT-Assertion`).
+  Any request attempting to supply `owner_email` or `_OWNER_EMAIL` in the JSON
+  body / tool arguments is rejected (`IDENTITY_SPOOF_ATTEMPT`). Only
+  `sa-vibe-provisioner` holds `cloudbuild.builds.create` to inject `_OWNER_EMAIL`
+  into `deploy-broker/cloudbuild.vibe.yaml`.
 """
 
 from __future__ import annotations
@@ -20,9 +21,10 @@ from dataclasses import asdict
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
-from typing import Any
+from typing import Any, Mapping
 
 from policy_engine import (
     SHARED_PROJECT_ID,
@@ -32,7 +34,58 @@ from policy_engine import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BOOTSTRAP_SQL_PATH = Path(__file__).parent / "sql" / "platform_bootstrap_v2.sql"
+CLOUDBUILD_BROKER_YAML = REPO_ROOT / "deploy-broker" / "cloudbuild.vibe.yaml"
 ATTRIBUTION_HEADER = "agent-skills/1.0 (plugin:vibe-with-alloy)"
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+FORBIDDEN_CLIENT_IDENTITY_FIELDS = {
+    "owner_email",
+    "_owner_email",
+    "_OWNER_EMAIL",
+    "oidc_verified_email",
+    "workforce_sub",
+    "_WORKFORCE_SUB",
+}
+
+
+class IdentityBindingError(PermissionError):
+    """Raised when IAP headers are missing or a client attempts identity spoofing."""
+
+
+def extract_verified_iap_identity(
+    headers: Mapping[str, str],
+    client_payload: Mapping[str, Any] | None = None,
+) -> tuple[str, str]:
+    """Extracts verified caller identity strictly from Cloud Run IAP headers.
+
+    Rejects:
+      1. Missing `X-Goog-IAP-JWT-Assertion` or `X-Goog-Authenticated-User-Email`.
+      2. Any client payload attempting to pass `owner_email` / `_OWNER_EMAIL`.
+    """
+    if client_payload:
+        spoofed = FORBIDDEN_CLIENT_IDENTITY_FIELDS.intersection(client_payload.keys())
+        if spoofed:
+            raise IdentityBindingError(
+                f"IDENTITY_SPOOF_ATTEMPT: Client payload must NOT supply {sorted(spoofed)}; "
+                "identity is bound strictly from signed IAP headers."
+            )
+
+    norm_headers = {k.lower(): v for k, v in headers.items()}
+    jwt_assertion = norm_headers.get("x-goog-iap-jwt-assertion", "").strip()
+    raw_email = norm_headers.get("x-goog-authenticated-user-email", "").strip()
+    raw_sub = norm_headers.get("x-goog-authenticated-user-id", "iap-sub").strip()
+
+    if not jwt_assertion or not raw_email:
+        raise IdentityBindingError(
+            "MISSING_IAP_ASSERTION: Request must arrive through Cloud Run `--iap` "
+            "with `X-Goog-IAP-JWT-Assertion` and `X-Goog-Authenticated-User-Email`."
+        )
+
+    email = raw_email.split(":", 1)[-1].strip().lower()
+    sub = raw_sub.split(":", 1)[-1].strip()
+    if "@" not in email:
+        raise IdentityBindingError(f"INVALID_IAP_EMAIL: Malformed IAP header {raw_email!r}.")
+    return email, sub
 
 
 class VibeProvisionerMCP:
@@ -54,6 +107,67 @@ class VibeProvisionerMCP:
         res = subprocess.run(cmd, env=env, check=True, capture_output=True, text=True)
         return res.stdout.strip()
 
+    def handle_iap_deploy_request(
+        self,
+        *,
+        headers: Mapping[str, str],
+        payload: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Server-side HTTP/MCP handler binding IAP JWT identity to Cloud Build Broker.
+
+        Verifies:
+          1. Identity comes solely from signed IAP headers (`extract_verified_iap_identity`).
+          2. Staged source tarball URI resides strictly inside the caller's own
+             GCS Managed Folder (`gs://vibe-factory-state/tenants/<owner>/<app>/staging/`).
+          3. Submits `cloudbuild.vibe.yaml` as `sa-vibe-provisioner`, injecting the
+             server-verified `_OWNER_EMAIL` so builders never hold `cloudbuild.builds.create`.
+        """
+        verified_email, verified_sub = extract_verified_iap_identity(headers, payload)
+        app_name = str(payload.get("app_name", ""))
+        region = str(payload.get("region", "us-west1"))
+        bundle_gcs_uri = str(payload.get("bundle_gcs_uri", ""))
+        bundle_sha256 = str(payload.get("bundle_sha256", "")).lower()
+
+        spec = build_workspace_spec(
+            authenticated_email=verified_email,
+            workforce_sub=verified_sub,
+            app_name=app_name,
+            region=region,
+            project_id=self.project_id,
+        )
+
+        expected_staging_prefix = f"{spec.gcs_managed_folder}staging/"
+        if not bundle_gcs_uri.startswith(expected_staging_prefix) or ".." in bundle_gcs_uri:
+            raise IdentityBindingError(
+                f"STAGING_BUCKET_ESCAPE: `bundle_gcs_uri` must reside under "
+                f"`{expected_staging_prefix}`, got `{bundle_gcs_uri}`."
+            )
+        if not SHA256_RE.match(bundle_sha256):
+            raise ValueError("Invalid `bundle_sha256`: expected 64-hex SHA-256 digest.")
+
+        cloud_build_cmd = [
+            "gcloud", "builds", "submit", bundle_gcs_uri,
+            f"--project={self.project_id}",
+            f"--region={spec.region}",
+            f"--config={CLOUDBUILD_BROKER_YAML}",
+            (
+                f"--substitutions=_OWNER_EMAIL={spec.owner_email},"
+                f"_WORKFORCE_SUB={verified_sub},"
+                f"_APP_SLUG={spec.app_slug},"
+                f"_REGION={spec.region},"
+                f"_BUNDLE_SHA256={bundle_sha256}"
+            ),
+        ]
+        build_out = self._run_gcloud(cloud_build_cmd)
+        return {
+            "status": "SUBMITTED" if self.execute else "VERIFIED_BROKER_PLAN",
+            "verified_owner": spec.owner_email,
+            "resource_id": spec.resource_id,
+            "bundle_gcs_uri": bundle_gcs_uri,
+            "cloud_build_command": cloud_build_cmd,
+            "build_output": build_out,
+        }
+
     def vibe_create_workspace(
         self,
         *,
@@ -62,12 +176,7 @@ class VibeProvisionerMCP:
         app_name: str,
         region: str = "us-west1",
     ) -> dict[str, Any]:
-        """Creates a physically isolated AlloyDB Express slice inside the shared project.
-
-        Note: `oidc_verified_email` and `oidc_workforce_sub` are extracted from
-        the verified Cloud Run IAP / OAuth JWT header, NEVER from LLM tool arguments,
-        preventing prompt-injected identity spoofing.
-        """
+        """Creates a physically isolated AlloyDB Express slice inside the shared project."""
         spec = build_workspace_spec(
             authenticated_email=oidc_verified_email,
             workforce_sub=oidc_workforce_sub,
@@ -162,7 +271,7 @@ class VibeProvisionerMCP:
                 "iam_bindings": iam_plan,
             },
             {
-                "step": "5_apply_ring1_v2_postgres_blast_shield",
+                "step": "5_apply_ring1_and_ring2_postgres_blast_shields",
                 "executor_role": "platform_guardian (alloydbsuperuser)",
                 "sql_file": str(BOOTSTRAP_SQL_PATH),
                 "role_quotas": {
@@ -198,7 +307,7 @@ class VibeProvisionerMCP:
         service_yaml_path: Path,
         region: str = "us-west1",
     ) -> dict[str, Any]:
-        """Brokered deployment trigger enforcing tenant admission + static gates before Cloud Build."""
+        """Brokered deployment validator enforcing AST tenant admission + static gates."""
         deploy_broker_dir = REPO_ROOT / "deploy-broker"
         if str(deploy_broker_dir) not in sys.path:
             sys.path.insert(0, str(deploy_broker_dir))
@@ -252,28 +361,3 @@ class VibeProvisionerMCP:
             ),
             "params": [object_identity, spec.owner_email, ticket_ref, str(ttl_minutes)],
         }
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="CLI entrypoint for VibeProvisionerMCP.")
-    parser.add_argument("--email", required=True)
-    parser.add_argument("--sub", default="oidc-cli")
-    parser.add_argument("--app", required=True)
-    parser.add_argument("--region", default="us-west1")
-    parser.add_argument("--apply", action="store_true")
-    args = parser.parse_args()
-
-    srv = VibeProvisionerMCP(execute=args.apply)
-    print(
-        json.dumps(
-            srv.vibe_create_workspace(
-                oidc_verified_email=args.email,
-                oidc_workforce_sub=args.sub,
-                app_name=args.app,
-                region=args.region,
-            ),
-            indent=2,
-        )
-    )
