@@ -8,6 +8,7 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
 
@@ -29,4 +30,4 @@ jobs:
         run: python3 evals/test_evals_suite.py
 
       - name: Run Z3 Formal Security Proofs (Theorems T1-T6)
-        run: python3 formal-proofs/verify_vibe_security.py
+        run: python3 -u formal-proofs/verify_vibe_security.py

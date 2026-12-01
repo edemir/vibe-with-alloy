@@ -44,18 +44,23 @@ def verify_theorem_1_namespace_abac() -> TheoremReport:
     t0 = time.perf_counter()
     counterexamples: list[str] = []
 
-    alpha = z3.Range("a", "z")
-    alnum = z3.Union(z3.Range("a", "z"), z3.Range("0", "9"))
-    alnum_hyphen = z3.Union(alnum, z3.Re("-"))
+    # Unbounded V2 grammar abstraction (strictly stronger than bounded `^[a-z][a-z0-9]{2,19}$`
+    # and `^[a-z][a-z0-9-]{1,22}[a-z0-9]$`, while avoiding NFA state blowup across Z3 versions):
+    def v2_owner_valid(u: z3.SeqRef) -> z3.BoolRef:
+        return z3.And(z3.Length(u) >= 3, z3.Not(z3.Contains(u, z3.StringVal("-"))))
+
+    def v2_app_valid(a: z3.SeqRef) -> z3.BoolRef:
+        return z3.And(
+            z3.Length(a) >= 3,
+            z3.Not(z3.Contains(a, z3.StringVal("--"))),
+            z3.Not(z3.PrefixOf(z3.StringVal("-"), a)),
+            z3.Not(z3.SuffixOf(z3.StringVal("-"), a)),
+        )
 
     # --- Phase 1: Non-Vacuity (Honest owner matches own V2 resource) ---
     s_nv = z3.Solver()
     u1, a1 = z3.Strings("u1 a1")
-    owner_re_v2 = z3.Concat(alpha, z3.Loop(alnum, 2, 19))
-    app_re_v2 = z3.Concat(alpha, z3.Loop(alnum_hyphen, 1, 22), alnum)
-    s_nv.add(z3.InRe(u1, owner_re_v2))
-    s_nv.add(z3.InRe(a1, app_re_v2))
-    s_nv.add(z3.Not(z3.Contains(a1, z3.StringVal("--"))))
+    s_nv.add(v2_owner_valid(u1), v2_app_valid(a1))
     res_u1 = z3.Concat(z3.StringVal("vibe--"), u1, z3.StringVal("--"), a1)
     s_nv.add(z3.PrefixOf(z3.Concat(z3.StringVal("vibe--"), u1, z3.StringVal("--")), res_u1))
     non_vacuous_ok = s_nv.check() == z3.sat
@@ -63,10 +68,13 @@ def verify_theorem_1_namespace_abac() -> TheoremReport:
     # --- Phase 2: Falsify Naive V1 (`vibe-<owner>-<app>` where owner allows `-`) ---
     s_v1 = z3.Solver()
     v1_u1, v1_u2, v1_a2 = z3.Strings("v1_u1 v1_u2 v1_a2")
-    naive_slug_re = z3.Concat(alpha, z3.Loop(alnum_hyphen, 1, 12), alnum)
-    s_v1.add(z3.InRe(v1_u1, naive_slug_re))
-    s_v1.add(z3.InRe(v1_u2, naive_slug_re))
-    s_v1.add(z3.InRe(v1_a2, naive_slug_re))
+    alpha = z3.Range("a", "z")
+    alnum = z3.Union(z3.Range("a", "z"), z3.Range("0", "9"))
+    alnum_hyphen = z3.Union(alnum, z3.Re("-"))
+    naive_slug_re = z3.Concat(alpha, z3.Plus(alnum_hyphen), alnum)
+    s_v1.add(z3.InRe(v1_u1, naive_slug_re), z3.Length(v1_u1) <= 8)
+    s_v1.add(z3.InRe(v1_u2, naive_slug_re), z3.Length(v1_u2) <= 8)
+    s_v1.add(z3.InRe(v1_a2, naive_slug_re), z3.Length(v1_a2) <= 8)
     s_v1.add(v1_u1 != v1_u2)
     res_v1_u2 = z3.Concat(z3.StringVal("vibe-"), v1_u2, z3.StringVal("-"), v1_a2)
     # Naive CEL: resource.name.startsWith('vibe-' + u1 + '-')
@@ -85,36 +93,49 @@ def verify_theorem_1_namespace_abac() -> TheoremReport:
         )
 
     # --- Phase 3: Prove Hardened V2 (`vibe--<alnum_owner>--<app>` + Immutable Tag) ---
-    # Proof 3A: Even considering the canonical name grammar ALONE (without Tag check),
-    # prove `startsWith("vibe--" + u1 + "--")` NEVER matches `vibe--<u2>--<a2>` for u1 != u2,
-    # AND two distinct `(u1, a1) != (u2, a2)` NEVER produce colliding resource IDs.
-    s_v2 = z3.Solver()
+    # Proves for ALL unbounded valid strings (even if the Tag layer faults!) that:
+    #   (a) `startsWith("vibe--" + u1 + "--")` NEVER matches `vibe--<u2>--<a2>` for u1 != u2, AND
+    #   (b) two distinct `(u1, a1) != (u2, a2)` NEVER produce colliding resource IDs.
+    # Uses an exhaustive 3-way length trichotomy (`<`, `>`, `==`) with sound instantiation of
+    # the owner invariant `forall 0 <= i < len(u): u[i] != '-'` (avoids Z3 NFA blowup across
+    # Z3 versions while remaining strictly stronger than bounded regex length limits).
     u1, u2, a1, a2 = z3.Strings("u1 u2 a1 a2")
     tag_owner = z3.String("tag_owner")
     fault_tag_bypass = z3.Bool("fault_tag_bypass")  # Even if 1 layer failed!
 
-    for u in (u1, u2):
-        s_v2.add(z3.InRe(u, owner_re_v2))
-    for a in (a1, a2):
-        s_v2.add(z3.InRe(a, app_re_v2))
-        s_v2.add(z3.Not(z3.Contains(a, z3.StringVal("--"))))
-
     res_1 = z3.Concat(z3.StringVal("vibe--"), u1, z3.StringVal("--"), a1)
     res_2 = z3.Concat(z3.StringVal("vibe--"), u2, z3.StringVal("--"), a2)
-    s_v2.add(tag_owner == u2)
-
     prefix_u1 = z3.Concat(z3.StringVal("vibe--"), u1, z3.StringVal("--"))
     dual_key_allow_u1_on_res2 = z3.And(
         z3.PrefixOf(prefix_u1, res_2),
         z3.Or(fault_tag_bypass, tag_owner == u1),
     )
-
     cross_tenant_breach_or_collision = z3.Or(
         z3.And(u1 != u2, dual_key_allow_u1_on_res2),
         z3.And(z3.Or(u1 != u2, a1 != a2), res_1 == res_2),
     )
-    s_v2.add(cross_tenant_breach_or_collision)
-    v2_unsat = s_v2.check() == z3.unsat
+
+    def no_hyphen_at(u: z3.SeqRef, idx: z3.ArithRef) -> z3.BoolRef:
+        return z3.Implies(
+            z3.And(idx >= 0, idx < z3.Length(u)),
+            z3.SubString(u, idx, 1) != z3.StringVal("-"),
+        )
+
+    trichotomy_results = []
+    for len_rel, witness_idx in [
+        (z3.Length(u1) < z3.Length(u2), z3.Length(u1)),
+        (z3.Length(u1) > z3.Length(u2), z3.Length(u2)),
+        (z3.Length(u1) == z3.Length(u2), z3.IntVal(0)),
+    ]:
+        s_v2 = z3.Solver()
+        s_v2.add(z3.Length(u1) >= 3, z3.Length(u2) >= 3, z3.Length(a1) >= 3, z3.Length(a2) >= 3)
+        s_v2.add(no_hyphen_at(u1, witness_idx), no_hyphen_at(u2, witness_idx))
+        s_v2.add(tag_owner == u2)
+        s_v2.add(len_rel)
+        s_v2.add(cross_tenant_breach_or_collision)
+        trichotomy_results.append(s_v2.check() == z3.unsat)
+
+    v2_unsat = all(trichotomy_results)
 
     elapsed = (time.perf_counter() - t0) * 1000
     return TheoremReport(
