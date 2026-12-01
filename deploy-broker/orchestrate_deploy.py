@@ -352,15 +352,30 @@ def orchestrate_deploy(
 
     # Stage 6: Immutable Image Build (`@sha256`) & Canonical AST Cloud Run Rollout
     repo_image_base = f"{spec.region}-docker.pkg.dev/{spec.project_id}/vibe-apps/{spec.resource_id}"
+    deployer_sa = f"projects/{spec.project_id}/serviceAccounts/sa-vibe-deployer@{spec.project_id}.iam.gserviceaccount.com"
+    cb_cfg_path = app_dir / ".vibe.cloudbuild.json"
     build_cmd = [
         "gcloud", "builds", "submit", str(app_dir),
         f"--project={spec.project_id}",
         f"--region={spec.region}",
-        f"--tag={repo_image_base}:latest",
+        f"--config={cb_cfg_path}",
+        f"--gcs-source-staging-dir=gs://{spec.state_bucket}/cloudbuild-staging/source",
         "--format=value(results.images[0].digest)",
     ]
     if apply and not image_digest:
-        digest = _run_cmd(build_cmd, app_dir, gcloud_env, apply=True)
+        cb_cfg_path.write_text(
+            json.dumps({
+                "serviceAccount": deployer_sa,
+                "options": {"logging": "CLOUD_LOGGING_ONLY"},
+                "steps": [{"name": "gcr.io/cloud-builders/docker", "args": ["build", "-t", f"{repo_image_base}:latest", "."]}],
+                "images": [f"{repo_image_base}:latest"],
+            }, indent=2),
+            encoding="utf-8",
+        )
+        try:
+            digest = _run_cmd(build_cmd, app_dir, gcloud_env, apply=True)
+        finally:
+            cb_cfg_path.unlink(missing_ok=True)
         pinned_image = f"{repo_image_base}@{digest}"
     else:
         digest = image_digest or "sha256:0000000000000000000000000000000000000000000000000000000000000000"
@@ -376,6 +391,16 @@ def orchestrate_deploy(
         f"--region={spec.region}",
         f"--project={spec.project_id}",
     ]
+    iap_access_cmd = [
+        "gcloud", "iap", "web", "add-iam-policy-binding",
+        "--resource-type=cloud-run",
+        f"--service={spec.resource_id}",
+        f"--region={spec.region}",
+        f"--project={spec.project_id}",
+        f"--member={spec.builder_principal}",
+        "--role=roles/iap.httpsResourceAccessor",
+        "--quiet",
+    ]
     url_cmd = [
         "gcloud", "run", "services", "describe", spec.resource_id,
         f"--region={spec.region}",
@@ -384,6 +409,7 @@ def orchestrate_deploy(
     ]
     if apply:
         _run_cmd(deploy_cmd, app_dir, gcloud_env, apply=True)
+        _run_cmd(iap_access_cmd, app_dir, gcloud_env, apply=True)
         _run_cmd(url_cmd, app_dir, gcloud_env, apply=True)
 
     stages.append(
@@ -391,7 +417,7 @@ def orchestrate_deploy(
             "6_build_and_cloud_run_rollout",
             "EXECUTED" if apply else "PLANNED",
             f"Pinned immutable digest `{pinned_image}` in canonical AST and rolled out `{spec.resource_id}`.",
-            commands=[build_cmd, deploy_cmd, url_cmd],
+            commands=[build_cmd, deploy_cmd, iap_access_cmd, url_cmd],
         )
     )
 
