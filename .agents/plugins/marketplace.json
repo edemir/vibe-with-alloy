@@ -1,0 +1,28 @@
+{
+  "name": "vibe-with-alloy",
+  "interface": {
+    "displayName": "Vibe With Alloy Plugins"
+  },
+  "plugins": [
+    {
+      "name": "vibe-builder",
+      "source": "./vibe-builder",
+      "description": "Zero-script declarative skills (`alloydb-ai-data`, `vibe-express-shared`) for building and publishing internal apps onto Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders.",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Databases"
+    },
+    {
+      "name": "vibe-server",
+      "source": "./vibe-server",
+      "description": "Platform-Admin Housing Project setup (`infra/terraform/`, golden PgBouncer sidecar, optional OIDC MCP & deploy broker) and `vibe-admin-bootstrap` skill for authoring `<org>-vibe-workgroup` skills.",
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Cloud Infrastructure"
+    }
+  ]
+}

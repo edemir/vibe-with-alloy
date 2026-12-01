@@ -1,0 +1,22 @@
+{
+  "name": "vibe-with-alloy",
+  "owner": {
+    "name": "edemir"
+  },
+  "metadata": {
+    "version": "1.0.0",
+    "description": "Split end-user (`vibe-builder`) and platform-admin (`vibe-server`) plugins for deploying stateful internal apps onto Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18)."
+  },
+  "plugins": [
+    {
+      "name": "vibe-builder",
+      "source": "./vibe-builder",
+      "description": "Zero-script declarative skills (`alloydb-ai-data`, `vibe-express-shared`) for end-user app builders."
+    },
+    {
+      "name": "vibe-server",
+      "source": "./vibe-server",
+      "description": "Server-side Housing Project Terraform, PgBouncer sidecar, optional OIDC/Deploy brokers, and `vibe-admin-bootstrap` skill for Platform Admins."
+    }
+  ]
+}

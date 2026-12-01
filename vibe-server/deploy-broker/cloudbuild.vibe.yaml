@@ -25,7 +25,7 @@ steps:
     name: "python:3.12-slim"
     entrypoint: "python3"
     args:
-      - "deploy-broker/orchestrate_deploy.py"
+      - "vibe-server/deploy-broker/orchestrate_deploy.py"
       - "--mode=broker"
       - "--owner-email=${_OWNER_EMAIL}"
       - "--workforce-sub=${_WORKFORCE_SUB}"
@@ -44,7 +44,7 @@ steps:
       - "pipefail"
       - "-c"
       - |
-        RESOURCE_ID="$(python3 deploy-broker/vibe_workspace_spec.py \
+        RESOURCE_ID="$(python3 vibe-server/deploy-broker/vibe_workspace_spec.py \
           --email "${_OWNER_EMAIL}" --app "${_APP_SLUG}" --region "${_REGION}" \
           | python3 -c 'import json,sys; print(json.load(sys.stdin)["RESOURCE_ID"])')"
         IMAGE="${_REGION}-docker.pkg.dev/${PROJECT_ID}/vibe-apps/${RESOURCE_ID}:${SHORT_SHA:-latest}"
@@ -66,7 +66,7 @@ steps:
       - "-c"
       - |
         PINNED_IMAGE="$(cat /workspace/.vibe_pinned_image)"
-        python3 deploy-broker/orchestrate_deploy.py \
+        python3 vibe-server/deploy-broker/orchestrate_deploy.py \
           --mode=broker \
           --apply \
           --owner-email="${_OWNER_EMAIL}" \

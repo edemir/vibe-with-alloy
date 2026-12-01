@@ -12,15 +12,16 @@ import sys
 import tempfile
 import unittest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO_ROOT / "deploy-broker"))
-sys.path.insert(0, str(REPO_ROOT / "mcp-provisioner"))
+SERVER_ROOT = Path(__file__).resolve().parent.parent
+REPO_ROOT = SERVER_ROOT.parent
+sys.path.insert(0, str(SERVER_ROOT / "deploy-broker"))
+sys.path.insert(0, str(SERVER_ROOT / "mcp-provisioner"))
 
 from orchestrate_deploy import orchestrate_deploy, pin_image_digest_ast  # noqa: E402
 from policy_engine import build_workspace_spec  # noqa: E402
 from server import IdentityBindingError, VibeProvisionerMCP  # noqa: E402
 
-SERVICE_TMPL = REPO_ROOT / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
+SERVICE_TMPL = REPO_ROOT / "vibe-builder" / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
 
 
 def render_valid_manifest(
@@ -271,7 +272,7 @@ metadata:
         import subprocess
 
         custom_project = "acme-mktg-vibe-host"
-        spec_cli = REPO_ROOT / "deploy-broker" / "vibe_workspace_spec.py"
+        spec_cli = SERVER_ROOT / "deploy-broker" / "vibe_workspace_spec.py"
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = Path(tmp)
             svc_path = app_dir / "service.yaml"

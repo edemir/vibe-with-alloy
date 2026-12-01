@@ -12,8 +12,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "mcp-provisioner"))
-sys.path.insert(0, str(ROOT / "deploy-broker"))
+sys.path.insert(0, str(ROOT / "vibe-server" / "mcp-provisioner"))
+sys.path.insert(0, str(ROOT / "vibe-server" / "deploy-broker"))
 
 from policy_engine import build_workspace_spec, derive_owner_slug, generate_iam_bindings  # noqa: E402
 from server import VibeProvisionerMCP  # noqa: E402
@@ -57,7 +57,7 @@ class TestSharedProjectImplementation(unittest.TestCase):
             region="us-west1",
         )
         ws = res["workspace"]
-        tmpl_path = ROOT / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
+        tmpl_path = ROOT / "vibe-builder" / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
         rendered = string.Template(tmpl_path.read_text(encoding="utf-8")).safe_substitute(
             PROJECT_ID=ws["project_id"],
             STATE_BUCKET=ws["state_bucket"],
@@ -137,7 +137,7 @@ spec:
         self.assertIn("COLD_WAKE_TIMEOUT", joined)
 
     def test_alloydb_ai_search_recipes_pass_lint(self) -> None:
-        recipes_dir = ROOT / "skills" / "alloydb-ai-data" / "references"
+        recipes_dir = ROOT / "vibe-builder" / "skills" / "alloydb-ai-data" / "references"
         self.assertEqual(lint_source_tree(recipes_dir), [])
 
     def test_vibe_lint_catches_ai_search_antipatterns(self) -> None:
@@ -167,25 +167,45 @@ spec:
             kit_assets = tdir / ".vibe_kit" / "assets"
             kit_assets.mkdir(parents=True)
             (kit_assets / "platform_bootstrap_v2.sql").write_text(
-                (ROOT / "skills" / "vibe-express-shared" / "assets" / "platform_bootstrap_v2.sql").read_text(encoding="utf-8"),
+                (ROOT / "vibe-builder" / "skills" / "vibe-express-shared" / "assets" / "platform_bootstrap_v2.sql").read_text(encoding="utf-8"),
                 encoding="utf-8",
             )
             (tdir / "app.py").write_text("def handler():\n    return {'ok': True}\n", encoding="utf-8")
             self.assertEqual(lint_source_tree(tdir), [])
 
-    def test_skills_directory_is_pure_declarative_zero_scripts(self) -> None:
-        skills_dir = ROOT / "skills"
-        script_files = [
-            p for p in skills_dir.rglob("*")
+    def test_split_builder_and_server_plugins_and_zero_script_skills(self) -> None:
+        import json
+
+        builder_dir = ROOT / "vibe-builder"
+        server_dir = ROOT / "vibe-server"
+
+        # 1. End-user `vibe-builder` folder contains ZERO .py, .sh, or .tf files anywhere
+        builder_code = [
+            p for p in builder_dir.rglob("*")
+            if p.is_file() and p.suffix in {".py", ".sh", ".tf"}
+        ]
+        self.assertEqual(builder_code, [], f"Expected 0 scripts/HCL in vibe-builder/, found: {builder_code}")
+
+        # 2. Admin `vibe-server/skills` contains ZERO .py or .sh scripts
+        server_skill_scripts = [
+            p for p in (server_dir / "skills").rglob("*")
             if p.is_file() and p.suffix in {".py", ".sh"}
         ]
-        self.assertEqual(
-            script_files,
-            [],
-            f"Expected 0 .py/.sh scripts inside skills/, found: {script_files}",
-        )
-        admin_skill = (skills_dir / "vibe-admin-bootstrap" / "SKILL.md").read_text(encoding="utf-8")
-        tmpl = (skills_dir / "vibe-admin-bootstrap" / "references" / "workgroup_skill_template.md").read_text(encoding="utf-8")
+        self.assertEqual(server_skill_scripts, [], f"Expected 0 scripts in vibe-server/skills/, found: {server_skill_scripts}")
+
+        # 3. Both Antigravity plugin manifests & marketplace registries are valid and aligned
+        b_manifest = json.loads((builder_dir / "plugin.json").read_text(encoding="utf-8"))
+        s_manifest = json.loads((server_dir / "plugin.json").read_text(encoding="utf-8"))
+        mkt_agents = json.loads((ROOT / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8"))
+        mkt_claude = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+
+        self.assertEqual(b_manifest["name"], "vibe-builder")
+        self.assertEqual(s_manifest["name"], "vibe-server")
+        self.assertEqual([p["name"] for p in mkt_agents["plugins"]], ["vibe-builder", "vibe-server"])
+        self.assertEqual([p["source"] for p in mkt_claude["plugins"]], ["./vibe-builder", "./vibe-server"])
+
+        admin_skill = (server_dir / "skills" / "vibe-admin-bootstrap" / "SKILL.md").read_text(encoding="utf-8")
+        tmpl = (server_dir / "skills" / "vibe-admin-bootstrap" / "references" / "workgroup_skill_template.md").read_text(encoding="utf-8")
         self.assertIn("google-cicd-terraform", admin_skill)
         self.assertIn("vibe-express-shared", tmpl)
         self.assertIn("gcp_playbook.md", tmpl)
@@ -193,4 +213,5 @@ spec:
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
 

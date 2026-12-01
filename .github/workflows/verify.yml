@@ -25,17 +25,17 @@ jobs:
         with:
           terraform_version: "1.9.5"
 
-      - name: Validate `infra/terraform` Housing Project HCL
-        working-directory: infra/terraform
+      - name: Validate `vibe-server/infra/terraform` Housing Project HCL
+        working-directory: vibe-server/infra/terraform
         run: |
           terraform init -backend=false
           terraform validate
 
-      - name: Run Policy Engine & Static Linter Tests
+      - name: Run Policy Engine, Dual-Plugin & Static Linter Tests
         run: python3 formal-proofs/test_policy_and_linter.py
 
       - name: Run Deploy Broker Admission & Security Tests
-        run: python3 deploy-broker/test_orchestrate_deploy.py
+        run: python3 vibe-server/deploy-broker/test_orchestrate_deploy.py
 
       - name: Run Skill Eval Grader Calibration Suite
         run: python3 evals/test_evals_suite.py

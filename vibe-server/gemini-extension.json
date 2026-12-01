@@ -1,0 +1,5 @@
+{
+  "name": "vibe-server",
+  "version": "1.0.0",
+  "description": "Platform-Admin plugin bundling the shared GCP Housing Project Terraform module, golden PgBouncer sidecar, optional OIDC/Deploy brokers, and `vibe-admin-bootstrap` skill."
+}

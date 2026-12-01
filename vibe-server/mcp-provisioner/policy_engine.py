@@ -56,6 +56,7 @@ def load_housing_config(config_path: Path | None = None) -> dict[str, Any]:
     candidates.extend([
         Path.cwd() / "vibe-housing.json",
         Path(__file__).resolve().parent.parent / "vibe-housing.json",
+        Path(__file__).resolve().parent.parent.parent / "vibe-housing.json",
     ])
     for candidate in candidates:
         if candidate.is_file():

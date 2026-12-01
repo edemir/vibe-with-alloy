@@ -1,0 +1,5 @@
+{
+  "name": "vibe-builder",
+  "version": "1.0.0",
+  "description": "Pure declarative end-user skills (`alloydb-ai-data`, `vibe-express-shared`) for building and publishing internal web apps onto Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18)."
+}
