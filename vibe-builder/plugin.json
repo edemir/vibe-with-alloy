@@ -21,7 +21,7 @@
     "vibe-coding"
   ],
   "companionPlugins": [
-    "https://github.com/google/skills/plugins/cloud/google-cloud-developer"
+    "google-cloud-developer"
   ],
   "suggestedPrompts": [
     "Build a studio gear checkout tracker for my team where coworkers can upload equipment photos, search gear by what a shoot needs, and publish a live link for my coworkers.",

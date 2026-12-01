@@ -1,9 +1,9 @@
 # Vibe With Alloy
 
-Enterprise guardrails, machine-checked **Z3 SMT formal security proofs**, **Trigger / Planning / LTL Trajectory evaluations**, and two cleanly separated **Antigravity (`agy`) plugins** for running company-login-protected "vibe-coded" apps on **Cloud Run (`--iap`) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders**:
+Pure declarative **Agent Skills** (`0` lines of Python or Shell inside either plugin, `0` custom container images, `0` custom MCP servers), shared-project **Terraform**, machine-checked **Z3 SMT formal security proofs**, and **25-case Trigger / Planning / Trajectory evaluations** for running company-login-protected internal apps on **Cloud Run (`--iap`) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders**:
 
-1. **[`vibe-builder/`](./vibe-builder/README.md) — End-User Skills Plugin** (`0` lines of Python or Shell): pure declarative skills (`alloydb-ai-data`, `vibe-express-shared`) for non-technical builders and developers creating internal apps.
-2. **[`vibe-server/`](./vibe-server/README.md) — Platform-Admin & Server Setup Plugin**: one-time GCP Housing Project Terraform, golden PgBouncer sidecar, optional zero-trust OIDC/Deploy brokers, and `vibe-admin-bootstrap` skill for authoring tailored `<org>-vibe-workgroup` skills.
+1. **[`vibe-builder/`](./vibe-builder/README.md) — End-User Skills Plugin**: `alloydb-ai-data` + `vibe-express-shared` for builders creating and publishing internal web apps.
+2. **[`vibe-server/`](./vibe-server/README.md) — Platform-Admin Setup Plugin**: one-time GCP Housing Project `infra/terraform/` + `vibe-admin-bootstrap` skill for authoring tailored `<org>-vibe-workgroup` skills.
 
 ---
 
@@ -12,10 +12,7 @@ Enterprise guardrails, machine-checked **Z3 SMT formal security proofs**, **Trig
 ### 1. For End Users / App Builders (`vibe-builder`)
 
 ```bash
-# Official Google Cloud CLI, auth & skill-discovery foundation
-agy plugin install https://github.com/google/skills/plugins/cloud/google-cloud-developer
-
-# End-user AlloyDB Express + Cloud Run vibe-coding skills
+agy plugin install google-cloud-developer
 agy plugin install https://github.com/edemir/vibe-with-alloy/vibe-builder
 ```
 
@@ -24,16 +21,13 @@ agy plugin install https://github.com/edemir/vibe-with-alloy/vibe-builder
 ### 2. For Platform Admins / Server Setup (`vibe-server`)
 
 ```bash
-# Official Google Cloud CLI, auth & Terraform foundation
-agy plugin install https://github.com/google/skills/plugins/cloud/google-cloud-developer
-
-# Platform-Admin Housing Project Terraform & workgroup-skill bootstrap plugin
+agy plugin install google-cloud-developer
 agy plugin install https://github.com/edemir/vibe-with-alloy/vibe-server
 ```
 
 Then ask your agent:
 ```text
-Bootstrap our shared Vibe Housing Project in `acme-vibe-factory` (`us-west1`), publish the golden PgBouncer sidecar, and create our `acme-vibe-workgroup` skill for `@acme.example.com`.
+Bootstrap our shared Vibe Housing Project in `acme-vibe-factory` (`us-west1`) and create our `acme-vibe-workgroup` skill for `@acme.example.com`.
 ```
 
 ---
@@ -44,26 +38,21 @@ Bootstrap our shared Vibe Housing Project in `acme-vibe-factory` (`us-west1`), p
 .
 ├── .agents/plugins/marketplace.json # Multi-plugin registry (`vibe-builder` & `vibe-server`)
 ├── .claude-plugin/marketplace.json  # Multi-client plugin marketplace manifest
-├── vibe-builder/                    # END-USER PLUGIN (0 lines of Python or Shell)
+├── vibe-builder/                    # END-USER PLUGIN (0 scripts, 0 MCP servers)
 │   ├── plugin.json                  # agent-plugins.org v1.0.0 manifest
 │   ├── .antigravity-plugin/
-│   ├── com.google.antigravity/      # Optional brokered MCP auth config
 │   ├── rules/
 │   │   └── vibe-orchestration-routing.md
 │   └── skills/
 │       ├── alloydb-ai-data/         # PG 18 AI/search/Context-Set/TimesFM/Iceberg/GCS-state deltas
-│       └── vibe-express-shared/     # Cloud Run 3-sidecar IAP, cold-wake UX, & Express PG 18 deltas
-├── vibe-server/                     # SERVER-SIDE SETUP & PLATFORM-ADMIN PLUGIN
+│       └── vibe-express-shared/     # 2-container Cloud Run IAP, cold-wake UX, & Express PG 18 deltas
+├── vibe-server/                     # PLATFORM-ADMIN PLUGIN (0 scripts, 0 custom images)
 │   ├── plugin.json                  # agent-plugins.org v1.0.0 manifest
 │   ├── .antigravity-plugin/
 │   ├── skills/
 │   │   └── vibe-admin-bootstrap/    # Guides Housing Terraform + `<org>-vibe-workgroup` authoring
-│   ├── infra/
-│   │   ├── terraform/               # Shared VPC, east-west deny, PSC, HNS GCS, scoped IAM
-│   │   └── sidecars/pgbouncer/      # Non-root (`65534`) PgBouncer 1.23 golden sidecar image
-│   ├── mcp-provisioner/             # Optional server-side OIDC control plane
-│   └── deploy-broker/               # Optional server-side 6-stage AST admission & deploy broker
-├── formal-proofs/                   # Machine-checked Z3 SMT verification (Theorems T1-T7) & policy tests
+│   └── infra/terraform/             # Shared VPC, east-west deny, PSC, HNS GCS, scoped IAM
+├── formal-proofs/                   # Z3 SMT formal security proofs & static policy tests
 ├── evals/                           # 25-case Trigger, Planning, and LTL Trajectory evaluation suite
 └── docs/                            # Deep-dive design, proof, eval, and meta-learning writeups
 ```
@@ -73,15 +62,15 @@ Bootstrap our shared Vibe Housing Project in `acme-vibe-factory` (`us-west1`), p
 ## Quick Verification
 
 ```bash
-# 1. Run policy engine, dual-plugin manifest, and static linter tests
+# 1. Validate Housing Project Terraform HCL
+terraform -chdir=vibe-server/infra/terraform init -backend=false && terraform -chdir=vibe-server/infra/terraform validate
+
+# 2. Run policy model, dual-plugin manifest, and static linter tests
 python3 formal-proofs/test_policy_and_linter.py
 
-# 2. Run Deploy Broker cross-tenant admission, secret-scan, and rollout tests
-python3 vibe-server/deploy-broker/test_orchestrate_deploy.py
-
-# 3. Run eval grader calibration tests (25-case dataset + LTL ordering invariants)
+# 3. Run 25-case Trigger, Planning, and LTL Trajectory eval suite
 python3 evals/test_evals_suite.py
 
-# 4. Run machine-checked Z3 SMT formal security proofs (Theorems T1-T7)
+# 4. Run machine-checked Z3 SMT formal security proofs
 python3 formal-proofs/verify_vibe_security.py
 ```

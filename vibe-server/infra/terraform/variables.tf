@@ -72,13 +72,7 @@ variable "state_bucket_name" {
 variable "workforce_pool_id" {
   description = "Workforce Identity Pool ID (or 'google-workspace' if builders authenticate directly as Google Workspace users)."
   type        = string
-  default     = "vibe-workforce"
-}
-
-variable "provisioner_image" {
-  description = "Optional container image URI to deploy the IAP-protected `vibe-provisioner` MCP service on Cloud Run."
-  type        = string
-  default     = ""
+  default     = "google-workspace"
 }
 
 variable "enforce_project_org_policies" {

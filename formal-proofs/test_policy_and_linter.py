@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
-"""Integration & Property Tests linking `policy_engine.py`, `server.py`, and `vibe_lint.py`
-to the Z3 formal invariants.
+"""Integration & Property Tests linking `policy_engine.py` and `vibe_lint.py`
+to the Z3 formal invariants and verifying the zero-script, zero-MCP, 2-container
+`vibe-builder` + `vibe-server` plugin split.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import string
 import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "vibe-server" / "mcp-provisioner"))
-sys.path.insert(0, str(ROOT / "vibe-server" / "deploy-broker"))
+THIS_DIR = Path(__file__).resolve().parent
+ROOT = THIS_DIR.parent
+sys.path.insert(0, str(THIS_DIR))
 
-from policy_engine import build_workspace_spec, derive_owner_slug, generate_iam_bindings  # noqa: E402
-from server import VibeProvisionerMCP  # noqa: E402
-from vibe_lint import lint_service_manifest, lint_source_tree  # noqa: E402
+from policy_engine import build_workspace_spec, generate_iam_bindings  # noqa: E402
+from vibe_lint import (  # noqa: E402
+    ManifestParseError,
+    lint_service_manifest,
+    lint_source_tree,
+    parse_strict_knative_yaml,
+)
 
 
 class TestSharedProjectImplementation(unittest.TestCase):
@@ -44,36 +50,31 @@ class TestSharedProjectImplementation(unittest.TestCase):
         iam = generate_iam_bindings(spec)
         for binding in iam["project_conditional_bindings"]:
             self.assertNotEqual(binding["role"], "roles/iam.serviceAccountUser")
-        sa_binding = iam["service_account_resource_bindings"]
-        self.assertEqual(sa_binding["role"], "roles/iam.serviceAccountUser")
-        self.assertTrue(sa_binding["resource"].endswith(spec.runtime_sa_email))
-
-    def test_golden_template_passes_vibe_lint(self) -> None:
-        mcp = VibeProvisionerMCP()
-        res = mcp.vibe_create_workspace(
-            oidc_verified_email="maya.lin@acme.com",
-            oidc_workforce_sub="sub-maya-001",
-            app_name="dealdesk-radar",
-            region="us-west1",
+        self.assertEqual(
+            iam["service_account_resource_bindings"]["role"],
+            "roles/iam.serviceAccountUser",
         )
-        ws = res["workspace"]
+
+    def test_golden_2_container_template_passes_vibe_lint(self) -> None:
+        spec = build_workspace_spec("maya.lin@acme.com", "sub-maya-001", "dealdesk-radar", region="us-west1")
         tmpl_path = ROOT / "vibe-builder" / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
         rendered = string.Template(tmpl_path.read_text(encoding="utf-8")).safe_substitute(
-            PROJECT_ID=ws["project_id"],
-            STATE_BUCKET=ws["state_bucket"],
-            VPC_NETWORK=ws["vpc_network"],
-            VPC_SUBNET=ws["vpc_subnet"],
-            RESOURCE_ID=ws["resource_id"],
-            OWNER_SLUG=ws["owner_slug"],
-            APP_SLUG=ws["app_slug"],
-            REGION=ws["region"],
-            RUNTIME_SA_EMAIL=ws["runtime_sa_email"],
-            APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{ws['project_id']}/apps/dealdesk@sha256:1234",
-            DB_RUNTIME_ROLE=ws["db_runtime_role"],
-            DB_RUNTIME_ROLE_URLENC=ws["db_runtime_role"].replace("@", "%40"),
+            PROJECT_ID=spec.project_id,
+            STATE_BUCKET=spec.state_bucket,
+            VPC_NETWORK=spec.vpc_network,
+            VPC_SUBNET=spec.vpc_subnet,
+            RESOURCE_ID=spec.resource_id,
+            OWNER_SLUG=spec.owner_slug,
+            APP_SLUG=spec.app_slug,
+            REGION=spec.region,
+            RUNTIME_SA_EMAIL=spec.runtime_sa_email,
+            APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{spec.project_id}/vibe-apps/dealdesk@sha256:1234",
+            DB_RUNTIME_ROLE=spec.db_runtime_role,
+            DB_RUNTIME_ROLE_URLENC=spec.db_runtime_role.replace("@", "%40"),
         )
         violations = lint_service_manifest(rendered)
-        self.assertEqual(violations, [], f"Golden template failed lint: {violations}")
+        self.assertEqual(violations, [], f"Golden 2-container template failed lint: {violations}")
+        self.assertNotIn("pgbouncer", rendered.lower())
 
     def test_custom_housing_project_and_config_file_parameterization(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,7 +103,7 @@ class TestSharedProjectImplementation(unittest.TestCase):
             iam = generate_iam_bindings(spec)
             self.assertIn("acme-eu-vibe-host/vibe-owner", iam["resource_tags"])
 
-    def test_vibe_lint_catches_connection_storm_and_missing_iap(self) -> None:
+    def test_vibe_lint_catches_connection_storm_missing_iap_and_duplicate_keys(self) -> None:
         bad_yaml = """
 apiVersion: serving.knative.dev/v1
 kind: Service
@@ -121,20 +122,23 @@ spec:
         - name: app
           env:
             - name: DATABASE_URL
-              value: "postgresql://user@127.0.0.1:5432/postgres?connect_timeout=5"
-        - name: pgbouncer
-          env:
-            - name: DEFAULT_POOL_SIZE
+              value: "postgresql://user@10.0.0.5:5432/postgres?connect_timeout=5"
+            - name: VIBE_DB_POOL_MIN
+              value: "2"
+            - name: VIBE_DB_POOL_MAX
               value: "15"
 """
-        violations = lint_service_manifest(bad_yaml)
-        joined = "\n".join(violations)
-        self.assertIn("MANIFEST_NAMESPACE", joined)
-        self.assertIn("SECURITY_IAP", joined)
-        self.assertIn("FINOPS_MINSCALE", joined)
-        self.assertIn("CONN_STORM_OVERFLOW", joined)
-        self.assertIn("PGBOUNCER_BYPASS", joined)
-        self.assertIn("COLD_WAKE_TIMEOUT", joined)
+        violations = "\n".join(lint_service_manifest(bad_yaml))
+        self.assertIn("MANIFEST_NAMESPACE", violations)
+        self.assertIn("SECURITY_IAP", violations)
+        self.assertIn("FINOPS_MINSCALE", violations)
+        self.assertIn("FINOPS_POOL_MIN", violations)
+        self.assertIn("CONN_STORM_OVERFLOW", violations)
+        self.assertIn("AUTH_PROXY_BYPASS", violations)
+        self.assertIn("COLD_WAKE_TIMEOUT", violations)
+
+        with self.assertRaises(ManifestParseError):
+            parse_strict_knative_yaml("metadata:\n  name: a\n  name: b\n")
 
     def test_alloydb_ai_search_recipes_pass_lint(self) -> None:
         recipes_dir = ROOT / "vibe-builder" / "skills" / "alloydb-ai-data" / "references"
@@ -161,39 +165,22 @@ spec:
             self.assertIn("BM25_SIGN_BUG", violations)
             self.assertIn("ICEBERG_COLUMNAR_TRAP", violations)
 
-    def test_vibe_lint_skips_vibe_kit_and_bootstrap_sql(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            tdir = Path(tmp)
-            kit_assets = tdir / ".vibe_kit" / "assets"
-            kit_assets.mkdir(parents=True)
-            (kit_assets / "platform_bootstrap_v2.sql").write_text(
-                (ROOT / "vibe-builder" / "skills" / "vibe-express-shared" / "assets" / "platform_bootstrap_v2.sql").read_text(encoding="utf-8"),
-                encoding="utf-8",
-            )
-            (tdir / "app.py").write_text("def handler():\n    return {'ok': True}\n", encoding="utf-8")
-            self.assertEqual(lint_source_tree(tdir), [])
-
-    def test_split_builder_and_server_plugins_and_zero_script_skills(self) -> None:
-        import json
-
+    def test_split_plugins_contain_zero_scripts_zero_mcp_and_zero_pgbouncer(self) -> None:
         builder_dir = ROOT / "vibe-builder"
         server_dir = ROOT / "vibe-server"
 
-        # 1. End-user `vibe-builder` folder contains ZERO .py, .sh, or .tf files anywhere
-        builder_code = [
-            p for p in builder_dir.rglob("*")
-            if p.is_file() and p.suffix in {".py", ".sh", ".tf"}
-        ]
-        self.assertEqual(builder_code, [], f"Expected 0 scripts/HCL in vibe-builder/, found: {builder_code}")
+        # 1. Neither plugin contains ANY .py or .sh scripts or MCP server configs
+        for plugin_dir in (builder_dir, server_dir):
+            scripts = [p for p in plugin_dir.rglob("*") if p.is_file() and p.suffix in {".py", ".sh"}]
+            self.assertEqual(scripts, [], f"Expected 0 scripts in {plugin_dir}, found: {scripts}")
+            mcp_files = list(plugin_dir.rglob("*mcp_config*"))
+            self.assertEqual(mcp_files, [], f"Expected 0 MCP configs in {plugin_dir}, found: {mcp_files}")
 
-        # 2. Admin `vibe-server/skills` contains ZERO .py or .sh scripts
-        server_skill_scripts = [
-            p for p in (server_dir / "skills").rglob("*")
-            if p.is_file() and p.suffix in {".py", ".sh"}
-        ]
-        self.assertEqual(server_skill_scripts, [], f"Expected 0 scripts in vibe-server/skills/, found: {server_skill_scripts}")
+        # 2. End-user `vibe-builder` contains zero .tf files
+        builder_tf = list(builder_dir.rglob("*.tf"))
+        self.assertEqual(builder_tf, [])
 
-        # 3. Both Antigravity plugin manifests & marketplace registries are valid and aligned
+        # 3. Both Antigravity plugin manifests & marketplace registries are valid
         b_manifest = json.loads((builder_dir / "plugin.json").read_text(encoding="utf-8"))
         s_manifest = json.loads((server_dir / "plugin.json").read_text(encoding="utf-8"))
         mkt_agents = json.loads((ROOT / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8"))
@@ -201,17 +188,11 @@ spec:
 
         self.assertEqual(b_manifest["name"], "vibe-builder")
         self.assertEqual(s_manifest["name"], "vibe-server")
+        self.assertEqual(b_manifest["companionPlugins"], ["google-cloud-developer"])
+        self.assertEqual(s_manifest["companionPlugins"], ["google-cloud-developer"])
         self.assertEqual([p["name"] for p in mkt_agents["plugins"]], ["vibe-builder", "vibe-server"])
         self.assertEqual([p["source"] for p in mkt_claude["plugins"]], ["./vibe-builder", "./vibe-server"])
-
-        admin_skill = (server_dir / "skills" / "vibe-admin-bootstrap" / "SKILL.md").read_text(encoding="utf-8")
-        tmpl = (server_dir / "skills" / "vibe-admin-bootstrap" / "references" / "workgroup_skill_template.md").read_text(encoding="utf-8")
-        self.assertIn("google-cicd-terraform", admin_skill)
-        self.assertIn("vibe-express-shared", tmpl)
-        self.assertIn("gcp_playbook.md", tmpl)
 
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
-
-

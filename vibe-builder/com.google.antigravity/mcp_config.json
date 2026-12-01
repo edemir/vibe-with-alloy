@@ -1,7 +1,0 @@
-{
-  "mcpServers": {
-    "vibe-provisioner": {
-      "authProviderType": "google_credentials"
-    }
-  }
-}

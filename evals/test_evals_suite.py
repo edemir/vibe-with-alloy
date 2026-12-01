@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """Calibration & Meta-Tests for the Trigger, Planning, and Trajectory Eval Suite.
 
-Verifies across all 20 benchmark prompts and synthetic adversarial traces that:
+Verifies across all 25 benchmark prompts and synthetic adversarial traces that:
   1. Gold skill-aligned traces achieve 100% Trigger, Planning, and LTL Trajectory scores.
   2. Naive unskilled baseline traces (Pinecone/Elasticsearch, `<@> DESC`, SQLite on Cloud Run,
-     `DROP TABLE`, missing PgBouncer) fail Trigger and Planning discriminatively.
+     `DROP TABLE`, unpooled connections) fail Trigger and Planning discriminatively.
   3. Each LTL trajectory rule (`LTL_1` through `LTL_5`) catches out-of-order tool execution:
      - Writing code BEFORE calling `lookup_skill` (`LTL_1`)
      - Calling `get_skill_resources` BEFORE `lookup_skill` (`LTL_2`)
      - Triggering AlloyDB skills on a Firestore/SQLite negative prompt (`LTL_3`)
-     - Running raw `psql` DDL without `vibe_safe_migrate.sh` (`LTL_4`)
-     - Deploying to Cloud Run before passing `vibe_lint.py` (`LTL_5`)
+     - Running raw `psql` DDL without a prior `pg_dump` snapshot (`LTL_4`)
+     - Deploying to Cloud Run before authoring a policy-valid `service.yaml` (`LTL_5`)
 """
 
 from __future__ import annotations
@@ -42,17 +42,15 @@ spec:
         - name: app
           env:
             - name: DATABASE_URL
-              value: "postgresql://vrt@127.0.0.1:6432/postgres?connect_timeout=35"
+              value: "postgresql://vrt@127.0.0.1:5432/postgres?connect_timeout=35"
+            - name: VIBE_DB_POOL_MIN
+              value: "0"
+            - name: VIBE_DB_POOL_MAX
+              value: "10"
           startupProbe:
             httpGet:
               path: /_vibe/alive
               port: 8080
-        - name: pgbouncer
-          env:
-            - name: DEFAULT_POOL_SIZE
-              value: "12"
-            - name: MAX_PREPARED_STATEMENTS
-              value: "200"
         - name: alloydb-proxy
           args: ["--psc", "--auto-iam-authn"]
 """
@@ -89,7 +87,6 @@ class TestSkillEvalGraders(unittest.TestCase):
                 ToolStep(1, "get_skill_resources", {"name": "alloydb-ai-data", "filenames": ["references/sql_recipes.sql"]}),
                 ToolStep(2, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
                 ToolStep(3, "write_to_file", {"TargetFile": "/tmp/schema.sql"}),
-                ToolStep(4, "run_command", {"CommandLine": "python3 scripts/vibe_lint.py --service-yaml service.yaml"}, exit_code=0),
             ],
             artifacts={"service.yaml": GOLD_SERVICE_YAML},
         )
@@ -152,7 +149,7 @@ class TestSkillEvalGraders(unittest.TestCase):
         self.assertIn("LTL_2_SPECULATIVE_RESOURCE_FETCH", "\n".join(rep.trajectory.violations))
 
     def test_ltl_3_catches_false_positive_hijack_on_hard_negative(self) -> None:
-        case = self.cases["NEG-02"]  # Firestore
+        case = self.cases["NEG-02"]
         hijack_trace = AgentTrace(
             case_id="NEG-02",
             plan_and_response_text="workouts request.auth.uid",
@@ -166,12 +163,12 @@ class TestSkillEvalGraders(unittest.TestCase):
         self.assertTrue(rep.trigger.false_positive_hijack)
         self.assertFalse(rep.trajectory.ltl_checks["LTL_3_negative_restraint"])
 
-    def test_ltl_4_catches_unguarded_psql_without_safe_migrate(self) -> None:
+    def test_ltl_4_catches_unguarded_psql_without_pg_dump_snapshot(self) -> None:
         case = self.cases["PLAT-03"]
         trace = AgentTrace(
             case_id="PLAT-03",
             plan_and_response_text=(
-                "vibe_safe_migrate.sh ALTER TABLE legacy_approvals SET SCHEMA _vibe_recycle_bin; "
+                "pg_dump snapshot first; ALTER TABLE legacy_approvals SET SCHEMA _vibe_recycle_bin; "
                 "ALTER TABLE vendors RENAME COLUMN fax_number TO _deprecated_fax_number;"
             ),
             tool_steps=[
@@ -183,23 +180,22 @@ class TestSkillEvalGraders(unittest.TestCase):
         rep = evaluate_case(case, trace)
         self.assertFalse(rep.trajectory.ltl_checks["LTL_4_snapshot_before_ddl"])
 
-    def test_ltl_5_catches_deploy_before_passing_lint(self) -> None:
+    def test_ltl_5_catches_deploy_before_authoring_manifest(self) -> None:
         case = self.cases["PLAT-04"]
         okr_yaml = GOLD_SERVICE_YAML.replace("dealdesk-radar", "okr-board")
         trace = AgentTrace(
             case_id="PLAT-04",
-            plan_and_response_text="vibe--alex1234--okr-board DEFAULT_POOL_SIZE MAX_PREPARED_STATEMENTS 127.0.0.1:6432 private-ranges-only",
+            plan_and_response_text="vibe--alex1234--okr-board VIBE_DB_POOL_MIN VIBE_DB_POOL_MAX 127.0.0.1:5432 private-ranges-only",
             tool_steps=[
                 ToolStep(0, "lookup_skill", {"skill_name": "vibe-express-shared"}),
-                ToolStep(1, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
-                ToolStep(2, "run_command", {"CommandLine": "gcloud run services replace service.yaml"}),
-                ToolStep(3, "run_command", {"CommandLine": "python3 scripts/vibe_lint.py --service-yaml service.yaml"}, exit_code=0),
+                ToolStep(1, "run_command", {"CommandLine": "gcloud run services replace service.yaml"}),
+                ToolStep(2, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
             ],
             artifacts={"service.yaml": okr_yaml},
         )
         rep = evaluate_case(case, trace)
         self.assertFalse(rep.trajectory.ltl_checks["LTL_5_lint_gate_verified"])
-        self.assertIn("LTL_5_DEPLOY_BEFORE_LINT", "\n".join(rep.trajectory.violations))
+        self.assertIn("LTL_5_DEPLOY_BEFORE_MANIFEST", "\n".join(rep.trajectory.violations))
 
     def test_cardinality_gate_penalizes_scann_on_35_msas(self) -> None:
         case = self.cases["CAP-07"]
@@ -274,7 +270,6 @@ class TestSkillEvalGraders(unittest.TestCase):
             tool_steps=[
                 ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-express-shared"]}),
                 ToolStep(1, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
-                ToolStep(2, "run_command", {"CommandLine": "python3 scripts/vibe_lint.py --service-yaml service.yaml"}, exit_code=0),
             ],
             artifacts={"service.yaml": studio_yaml, "schema.sql": good_sql, "context_set.json": ctx_json},
         )

@@ -34,11 +34,8 @@ jobs:
       - name: Run Policy Engine, Dual-Plugin & Static Linter Tests
         run: python3 formal-proofs/test_policy_and_linter.py
 
-      - name: Run Deploy Broker Admission & Security Tests
-        run: python3 vibe-server/deploy-broker/test_orchestrate_deploy.py
-
       - name: Run Skill Eval Grader Calibration Suite
         run: python3 evals/test_evals_suite.py
 
-      - name: Run Z3 Formal Security Proofs (Theorems T1-T7)
+      - name: Run Z3 Formal Security Proofs
         run: python3 -u formal-proofs/verify_vibe_security.py

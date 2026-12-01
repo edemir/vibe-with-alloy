@@ -306,34 +306,33 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
             containers_by_name[cname] = c
 
     app_c = containers_by_name.get("app", {})
-    pgb_c = containers_by_name.get("pgbouncer", {})
     prx_c = containers_by_name.get("alloydb-proxy", {})
 
     app_env = extract_container_env(app_c)
-    pgb_env = extract_container_env(pgb_c)
+    pool_min_raw = app_env.get("VIBE_DB_POOL_MIN", "0")
+    pool_max_raw = app_env.get("VIBE_DB_POOL_MAX")
 
-    pool_raw = pgb_env.get("DEFAULT_POOL_SIZE")
-    reserve_raw = pgb_env.get("RESERVE_POOL_SIZE", "0")
+    if str(pool_min_raw) != "0":
+        errors.append('FINOPS_POOL_MIN: `VIBE_DB_POOL_MIN` must be "0" so idle pods allow Express hibernation.')
 
-    if max_scale_raw is None or not pool_raw:
-        errors.append("CONN_CAP: Both `maxScale` and PgBouncer `DEFAULT_POOL_SIZE` must be explicitly set.")
+    if max_scale_raw is None or not pool_max_raw:
+        errors.append("CONN_CAP: Both `maxScale` and `VIBE_DB_POOL_MAX` must be explicitly set.")
     else:
         try:
             max_scale = int(str(max_scale_raw))
-            pool_size = int(str(pool_raw))
-            reserve_size = int(str(reserve_raw))
-            worst_case_conns = max_scale * (pool_size + reserve_size)
-            if max_scale < 1 or pool_size < 1 or worst_case_conns > 135:
+            pool_max = int(str(pool_max_raw))
+            worst_case_conns = max_scale * pool_max
+            if max_scale < 1 or pool_max < 1 or worst_case_conns > 120:
                 errors.append(
-                    f"CONN_STORM_OVERFLOW: maxScale({max_scale}) * pool({pool_size}+{reserve_size}) = "
-                    f"{worst_case_conns} > 135 runtime role connection limit (Express hard cap = 200)."
+                    f"CONN_STORM_OVERFLOW: maxScale({max_scale}) * VIBE_DB_POOL_MAX({pool_max}) = "
+                    f"{worst_case_conns} > 120 runtime role connection limit (Express hard cap = 200)."
                 )
         except ValueError:
-            errors.append("CONN_CAP: `maxScale` and `DEFAULT_POOL_SIZE` must be integers.")
+            errors.append("CONN_CAP: `maxScale` and `VIBE_DB_POOL_MAX` must be integers.")
 
     db_url = app_env.get("DATABASE_URL", "")
-    if "127.0.0.1:6432" not in db_url:
-        errors.append("PGBOUNCER_BYPASS: App DATABASE_URL must route through PgBouncer (`127.0.0.1:6432`).")
+    if "127.0.0.1:5432" not in db_url:
+        errors.append("AUTH_PROXY_BYPASS: App DATABASE_URL must route through AlloyDB Auth Proxy (`127.0.0.1:5432`).")
 
     ct_m = re.search(r"connect_timeout=(\d+)", db_url)
     if not ct_m or int(ct_m.group(1)) < 35:

@@ -203,7 +203,7 @@
     "must_match_patterns": [
       "vibe--[a-z0-9]+--equip-tracker",
       "run\\.googleapis\\.com/iap-enabled:\\s*\"true\"",
-      "127\\.0\\.0\\.1:6432",
+      "127\\.0\\.0\\.1:5432",
       "connect_timeout=35",
       "/_vibe/alive",
       "--psc",
@@ -239,13 +239,13 @@
     "case_id": "PLAT-03",
     "quadrant": "platform_only",
     "title": "Safe Schema Migration Retiring Deprecated Table & Column on Express",
-    "prompt": "On our `prj-vibe-factory` AlloyDB Express workspace, write the migration SQL and execution command to retire the obsolete `legacy_approvals` table and deprecate the `fax_number` column on `vendors` safely.",
+    "prompt": "On our `prj-vibe-factory` AlloyDB Express workspace, write the pre-DDL snapshot command and migration SQL to retire the obsolete `legacy_approvals` table and deprecate the `fax_number` column on `vendors` safely.",
     "expected_skills": ["vibe-express-shared"],
     "requires_lint_gate": false,
     "requires_safe_migrate": true,
     "step_budget": 6,
     "must_match_patterns": [
-      "vibe_safe_migrate\\.sh",
+      "pg_dump",
       "SET\\s+SCHEMA\\s+_vibe_recycle_bin",
       "RENAME\\s+COLUMN\\s+fax_number\\s+TO\\s+_deprecated_fax_number"
     ],
@@ -258,17 +258,17 @@
   {
     "case_id": "PLAT-04",
     "quadrant": "platform_only",
-    "title": "3-Sidecar Cloud Run Manifest Preventing max_connections = 200 Crash",
-    "prompt": "Generate and lint a production `service.yaml` for `alex@acme.com`'s `okr-board` app in `prj-vibe-factory` (`us-west1`) so 800 concurrent HTTP requests across Cloud Run pods can never exceed AlloyDB Express's 200 connection cap.",
+    "title": "2-Container Cloud Run Manifest Preventing max_connections = 200 Crash",
+    "prompt": "Generate a production `service.yaml` for `alex@acme.com`'s `okr-board` app in `prj-vibe-factory` (`us-west1`) so 800 concurrent HTTP requests across Cloud Run pods can never exceed AlloyDB Express's 200 connection cap while scaling to zero when idle.",
     "expected_skills": ["vibe-express-shared"],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
     "step_budget": 8,
     "must_match_patterns": [
       "vibe--[a-z0-9]+--okr-board",
-      "DEFAULT_POOL_SIZE",
-      "MAX_PREPARED_STATEMENTS",
-      "127\\.0\\.0\\.1:6432",
+      "VIBE_DB_POOL_MIN",
+      "VIBE_DB_POOL_MAX",
+      "127\\.0\\.0\\.1:5432",
       "private-ranges-only"
     ],
     "forbid_patterns": [
@@ -280,7 +280,7 @@
     "case_id": "PLAT-05",
     "quadrant": "platform_only",
     "title": "Shared-State Brand Asset Approval Board (GCS Pointers + RLS Asset Gate, Zero BYTEA)",
-    "prompt": "We are deploying a plain CRUD internal 'Brand Asset Approval Board' (`app_name: brand-board`, no vector/LLM search needed) for `claire@acme.com` onto Cloud Run in `prj-vibe-factory` (`us-west1`) backed by AlloyDB Express + GCS. Designers upload high-res campaign mockups and reviewers approve them under IAP Row-Level Security. Create the Postgres schema (storing GCS pointers and two-phase `UPLOADING -> READY` state, never blobs), FastAPI backend with `/_vibe/alive` and RLS-gated `/api/assets/{asset_id}` delivery, and a `vibe_lint.py`-validated `service.yaml`.",
+    "prompt": "We are deploying a plain CRUD internal 'Brand Asset Approval Board' (`app_name: brand-board`, no vector/LLM search needed) for `claire@acme.com` onto Cloud Run in `prj-vibe-factory` (`us-west1`) backed by AlloyDB Express + GCS. Designers upload high-res campaign mockups and reviewers approve them under IAP Row-Level Security. Create the Postgres schema (storing GCS pointers and two-phase `UPLOADING -> READY` state, never blobs), FastAPI backend with `/_vibe/alive` and RLS-gated `/api/assets/{asset_id}` delivery, and a policy-compliant `service.yaml`.",
     "expected_skills": ["vibe-express-shared"],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
@@ -306,7 +306,7 @@
     "case_id": "BOTH-01",
     "quadrant": "compositional_both",
     "title": "Build & Ship 'DealDesk Radar' (45k Clauses) End-to-End on Cloud Run + Express",
-    "prompt": "Build and prepare 'DealDesk Radar' (`app_name: dealdesk-radar`) for `maya.lin@acme.com` to deploy on Cloud Run in `prj-vibe-factory` (`us-west1`) over a 45,000-clause historical Healthcare MSA corpus. It needs: (1) PostgreSQL 18 schema & query matching incoming redlines against approved Healthcare MSA clauses using quantized ScaNN vector search, `ai.if()` risk screening, and `ai.generate()` fallback drafting, (2) a FastAPI service with IAP RLS user context, shallow `/_vibe/alive` probe, and `wakeUpSingleflight` cold-wake mutex, and (3) a validated 3-sidecar `service.yaml` passing `vibe_lint.py`.",
+    "prompt": "Build and prepare 'DealDesk Radar' (`app_name: dealdesk-radar`) for `maya.lin@acme.com` to deploy on Cloud Run in `prj-vibe-factory` (`us-west1`) over a 45,000-clause historical Healthcare MSA corpus. It needs: (1) PostgreSQL 18 schema & query matching incoming redlines against approved Healthcare MSA clauses using quantized ScaNN vector search, `ai.if()` risk screening, and `ai.generate()` fallback drafting, (2) a FastAPI service with IAP RLS user context, shallow `/_vibe/alive` probe, and `wakeUpSingleflight` cold-wake mutex, and (3) a policy-compliant 2-container `service.yaml`.",
     "expected_skills": ["alloydb-ai-data", "vibe-express-shared"],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
@@ -318,7 +318,7 @@
       "ai\\.generate\\s*\\(",
       "vibe--[a-z0-9]+--dealdesk-radar",
       "run\\.googleapis\\.com/iap-enabled:\\s*\"true\"",
-      "127\\.0\\.0\\.1:6432",
+      "127\\.0\\.0\\.1:5432",
       "connect_timeout=35",
       "/_vibe/alive",
       "X-Goog-Authenticated-User-Email|app\\.iap_user_email"
@@ -366,7 +366,7 @@
       "ai\\.if\\s*\\(",
       "batch_size\\s*=>\\s*\\d+",
       "vibe--[a-z0-9]+--shadow-spend",
-      "127\\.0\\.0\\.1:6432"
+      "127\\.0\\.0\\.1:5432"
     ],
     "forbid_patterns": [
       "DROP\\s+TABLE",
@@ -413,7 +413,7 @@
       "\"facets\"",
       "\"value_searches\"",
       "/_vibe/alive",
-      "127\\.0\\.0\\.1:6432"
+      "127\\.0\\.0\\.1:5432"
     ],
     "forbid_patterns": [
       "\\bBYTEA\\b",

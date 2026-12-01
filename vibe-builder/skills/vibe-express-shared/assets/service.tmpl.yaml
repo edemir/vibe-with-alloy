@@ -5,7 +5,7 @@ metadata:
   labels:
     vibe_owner: "${OWNER_SLUG}"
     vibe_app: "${APP_SLUG}"
-    managed_by: "vibe-provisioner"
+    managed_by: "vibe-housing"
   annotations:
     run.googleapis.com/ingress: all
     run.googleapis.com/iap-enabled: "true"
@@ -18,8 +18,8 @@ spec:
         run.googleapis.com/network-interfaces: '[{"network":"${VPC_NETWORK}","subnetwork":"${VPC_SUBNET}"}]'
         run.googleapis.com/vpc-access-egress: private-ranges-only
         autoscaling.knative.dev/minScale: "0"
-        autoscaling.knative.dev/maxScale: "10" # 10 * 12 = 120 max DB conns (<= 135 role limit < 200 cap)
-        run.googleapis.com/container-dependencies: '{"app":["pgbouncer"],"pgbouncer":["alloydb-proxy"]}'
+        autoscaling.knative.dev/maxScale: "10" # 10 pods * 10 pool max = 100 conns (<= 120 role limit < 200 Express cap)
+        run.googleapis.com/container-dependencies: '{"app":["alloydb-proxy"]}'
     spec:
       containerConcurrency: 80
       timeoutSeconds: 120
@@ -31,7 +31,11 @@ spec:
             - containerPort: 8080
           env:
             - name: DATABASE_URL
-              value: "postgresql://${DB_RUNTIME_ROLE_URLENC}@127.0.0.1:6432/postgres?connect_timeout=35"
+              value: "postgresql://${DB_RUNTIME_ROLE_URLENC}@127.0.0.1:5432/postgres?connect_timeout=35"
+            - name: VIBE_DB_POOL_MIN
+              value: "0"
+            - name: VIBE_DB_POOL_MAX
+              value: "10"
             - name: VIBE_PROJECT_ID
               value: "${PROJECT_ID}"
             - name: VIBE_STATE_FOLDER
@@ -44,40 +48,6 @@ spec:
             httpGet:
               path: /_vibe/alive
               port: 8080
-
-        - name: pgbouncer
-          image: "${REGION}-docker.pkg.dev/${PROJECT_ID}/golden-sidecars/pgbouncer:1.23"
-          env:
-            - name: DB_HOST
-              value: "127.0.0.1"
-            - name: DB_PORT
-              value: "5432"
-            - name: DB_USER
-              value: "${DB_RUNTIME_ROLE}"
-            - name: LISTEN_ADDR
-              value: "127.0.0.1"
-            - name: LISTEN_PORT
-              value: "6432"
-            - name: POOL_MODE
-              value: "transaction"
-            - name: DEFAULT_POOL_SIZE
-              value: "12"
-            - name: RESERVE_POOL_SIZE
-              value: "0"
-            - name: MAX_CLIENT_CONN
-              value: "400"
-            - name: MAX_PREPARED_STATEMENTS
-              value: "200"
-            - name: SERVER_CONNECT_TIMEOUT
-              value: "35"
-            - name: QUERY_WAIT_TIMEOUT
-              value: "35"
-          startupProbe:
-            httpGet:
-              path: /startup
-              port: 9091
-            periodSeconds: 2
-            failureThreshold: 15
 
         - name: alloydb-proxy
           image: gcr.io/alloydb-connectors/alloydb-auth-proxy:latest
@@ -96,5 +66,3 @@ spec:
               port: 9090
             periodSeconds: 2
             failureThreshold: 20
-
-

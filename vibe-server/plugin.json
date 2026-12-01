@@ -3,7 +3,7 @@
   "name": "vibe-server",
   "displayName": "Vibe Server (Platform-Admin Housing Project & Bootstrap)",
   "version": "1.0.0",
-  "description": "Platform-Admin plugin bundling the shared GCP Housing Project Terraform module, golden PgBouncer sidecar, optional OIDC/Deploy brokers, and `vibe-admin-bootstrap` skill for authoring zero-jargon `<org>-vibe-workgroup` skills.",
+  "description": "Platform-Admin plugin bundling the shared GCP Housing Project Terraform module (`infra/terraform/`) and `vibe-admin-bootstrap` skill for authoring zero-jargon `<org>-vibe-workgroup` skills.",
   "author": {
     "name": "edemir",
     "url": "https://github.com/edemir/vibe-with-alloy"
@@ -19,9 +19,9 @@
     "google-cloud"
   ],
   "companionPlugins": [
-    "https://github.com/google/skills/plugins/cloud/google-cloud-developer"
+    "google-cloud-developer"
   ],
   "suggestedPrompts": [
-    "Bootstrap our shared Vibe Housing Project in `acme-vibe-factory` (`us-west1`), publish the golden PgBouncer sidecar, and create our `acme-vibe-workgroup` skill for `@acme.example.com`."
+    "Bootstrap our shared Vibe Housing Project in `acme-vibe-factory` (`us-west1`) and create our `acme-vibe-workgroup` skill for `@acme.example.com`."
   ]
 }

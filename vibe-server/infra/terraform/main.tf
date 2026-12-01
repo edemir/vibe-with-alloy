@@ -226,20 +226,12 @@ resource "google_storage_bucket" "vibe_state" {
   depends_on = [google_project_service.apis]
 }
 
-# 6. Artifact Registry Repositories (App Containers + Golden PgBouncer Sidecar)
+# 6. Artifact Registry Repository (Immutable @sha256 App Containers)
 resource "google_artifact_registry_repository" "vibe_apps" {
   location      = var.region
   repository_id = "vibe-apps"
   format        = "DOCKER"
-  description   = "Immutable @sha256 vibe-coded application containers deployed via Deploy Broker."
-  depends_on    = [google_project_service.apis]
-}
-
-resource "google_artifact_registry_repository" "golden_sidecars" {
-  location      = var.region
-  repository_id = "golden-sidecars"
-  format        = "DOCKER"
-  description   = "Platform-vetted PgBouncer 1.23 sidecar image enforcing max_connections <= 135."
+  description   = "Immutable @sha256 vibe-coded application containers."
   depends_on    = [google_project_service.apis]
 }
 
@@ -332,45 +324,7 @@ resource "google_project_iam_member" "day2_ops_roles" {
   member  = "serviceAccount:${google_service_account.vibe_day2_ops.email}"
 }
 
-# 10. Optional IAP-Protected `vibe-provisioner` Cloud Run Service
-resource "google_cloud_run_v2_service" "vibe_provisioner_mcp" {
-  provider     = google-beta
-  count        = var.provisioner_image != "" ? 1 : 0
-  name         = "vibe-provisioner"
-  location     = var.region
-  launch_stage = "BETA"
-  iap_enabled  = true
-
-  template {
-    service_account = google_service_account.vibe_provisioner.email
-    containers {
-      image = var.provisioner_image
-      env {
-        name  = "VIBE_PROJECT_ID"
-        value = var.project_id
-      }
-      env {
-        name  = "VIBE_REGION"
-        value = var.region
-      }
-      env {
-        name  = "VIBE_STATE_BUCKET"
-        value = google_storage_bucket.vibe_state.name
-      }
-      env {
-        name  = "VIBE_ORG_TAG_NAMESPACE"
-        value = local.tag_namespace
-      }
-      env {
-        name  = "VIBE_WORKFORCE_POOL"
-        value = var.workforce_pool_id
-      }
-    }
-  }
-  depends_on = [google_project_service.apis]
-}
-
-# 11. Hard IAM Deny Policy (Overrides any accidental project Allow grant — Theorem T7)
+# 10. Optional Hard IAM Deny Policy (Requires Organization-level roles/iam.denyAdmin)
 resource "google_iam_deny_policy" "vibe_block_builder_escalation" {
   provider     = google-beta
   count        = var.enable_iam_deny_policy ? 1 : 0
@@ -379,7 +333,7 @@ resource "google_iam_deny_policy" "vibe_block_builder_escalation" {
   display_name = "Block direct Cloud Build submission, IAP policy changes, and tag tampering"
 
   rules {
-    description = "Only broker SAs may trigger Cloud Build, alter Cloud Run IAM, or mutate tags."
+    description = "Only Housing service accounts and exempted admins may trigger Cloud Build, alter Cloud Run IAM, or mutate tags."
     deny_rule {
       denied_principals = ["principalSet://goog/public:all"]
       exception_principals = concat([

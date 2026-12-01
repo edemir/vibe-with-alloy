@@ -1,19 +1,17 @@
-# Vibe Orchestration & Companion Skill Routing Rules
+# Vibe Builder Skill & Companion Routing Rules
 
-This routing map governs how `vibe-with-alloy` composes with official plugins from `google/skills` while preserving the formally proven shared-project isolation invariants (`T1–T6`).
+This routing map coordinates `vibe-builder` skills with official [`google/skills`](https://github.com/google/skills) inside a shared GCP Housing Project.
 
-## 1. Skill Selection Matrix
+## 1. Skill Selection
 
-- **Data, AI, Search, Context Sets & Multimodal SQL (`alloydb-ai-data`):**
-  Trigger whenever the app needs semantic/hybrid search, `QueryData` Context Sets, LLM filtering/ranking/grounded aggregations (`ai.if`, `ai.rank`, `ai.generate`), `TimesFM` forecasting, PG 18 graphs, Iceberg joins, or external GCS object state (`gcs_uri` + `ltree` + `SKIP LOCKED`).
-- **Shared-Project App Provisioning & Cloud Run Shipping (`vibe-express-shared`):**
-  Trigger whenever building, hosting, or sharing a stateful internal web app on Cloud Run + AlloyDB Express (`prj-vibe-factory`).
+- **Workgroup Environment (`*-vibe-workgroup`, if installed):**
+  Check available skills first; when present, activate it immediately to load `references/vibe-housing.json` (`project_id`, `region`, `state_bucket`, `vpc_network`, `vpc_subnet`, `team_share_principal`) and organization UX/sharing defaults without asking the user for cloud details.
+- **Stateful App Runtime & Publishing (`vibe-express-shared`):**
+  Activate whenever building, hosting, or sharing a stateful internal web app on Cloud Run (`--iap`) + AlloyDB Express (`POSTGRES_18`) + GCS Managed Folders.
+- **PostgreSQL 18 Search, AI, Context Sets & Multimodal State (`alloydb-ai-data`):**
+  Activate whenever the app needs vector/BM25/RUM search, `QueryData` Context Sets, in-SQL Gemini (`ai.if`, `ai.rank`, `ai.generate`), `TimesFM` forecasting, PG 18 recursive graphs, Iceberg scans, or external GCS media pointers (`gcs_uri` + `ltree` + `SKIP LOCKED`).
 
-## 2. Safe Composition With `google/skills` Companion Plugins
+## 2. Composition With Official `google/skills`
 
-| Companion Plugin / Skill (`google/skills`) | Allowed Plane | Mandatory Guardrail |
-| :--- | :--- | :--- |
-| `plugins/cloud/data-cloud/alloydb` (`alloydb-plugin` MCP Toolbox) | **Devbox Inner Loop** | Connect **only** via local `alloydb-auth-proxy --psc --auto-iam-authn` using the non-superuser `vibe_builder_<owner>` role (`CONNECTION LIMIT 15`). Never grant builders `roles/alloydb.admin`. |
-| `plugins/cloud/data-cloud/db-context-enrichment` | **Devbox Inner Loop** | Use to generate, evaluate, and hill-climb `context_set.json` (`templates`, `facets`, `value_searches`) against the provisioned Express DB. Always execute resulting SQL inside IAP RLS transactions. |
-| `skills/cloud/cloud-run-basics` & `skills/cloud/google-cicd-deploy` | **Deploy Broker (`sa-vibe-deployer`) ONLY** in shared projects; **Direct Devbox** ONLY in single-owner personal sandboxes | **NEVER grant project-wide `roles/run.admin`, `roles/storage.admin`, or `roles/iam.serviceAccountUser` to builders in `prj-vibe-factory`** (breaks Z3 Theorem `T2` cross-tenant isolation!). All shared-project rollouts MUST pass through `deploy-broker/orchestrate_deploy.py` (`--mode=broker`). |
-| `skills/cloud/google-cloud-storage-basics` | **Deploy Broker & Day-2 Ops** | Enforces uniform bucket-level access, `public_access_prevention = enforced`, and Coldline lifecycle policies for `cryo/`. |
+- **`google-cloud-developer` (`gcloud`, `google-cloud-recipe-auth`, `finding-google-skills`, `retrieving-developer-knowledge`):** Use for CLI syntax validation, user/ADC sign-in, and grounded Google Cloud documentation — keeping CLI mechanics invisible to non-technical users.
+- **`alloydb-basics`, `cloud-run-basics`, `cloud-build-basics`, `google-cloud-storage-basics`:** Use for standard service flags while applying the AlloyDB Express (`POSTGRES_18`) and Housing-Project deltas in `vibe-express-shared/references/gcp_playbook.md` (scoped per-app `vrt-*` Service Accounts, Managed-Folder-only `storage.objectAdmin`, `sa-vibe-deployer` builds, and 2-container `app` + `alloydb-proxy` pods).
