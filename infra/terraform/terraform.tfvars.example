@@ -1,0 +1,11 @@
+# Example Housing Project Terraform Configuration
+# Copy to `terraform.tfvars` and run:
+#   terraform init && terraform apply
+#   terraform output -raw housing_config_json > ../../vibe-housing.json
+
+project_id        = "acme-vibe-housing-prod"
+org_id            = "123456789012"
+org_tag_namespace = "123456789012"
+region            = "us-west1"
+workforce_pool_id = "acme-workforce"
+# state_bucket_name defaults automatically to "acme-vibe-housing-prod-vibe-state"

@@ -15,7 +15,7 @@ spec:
     metadata:
       annotations:
         run.googleapis.com/execution-environment: gen2
-        run.googleapis.com/network-interfaces: '[{"network":"vibe-shared-vpc","subnetwork":"vibe-egress-${REGION}"}]'
+        run.googleapis.com/network-interfaces: '[{"network":"${VPC_NETWORK}","subnetwork":"${VPC_SUBNET}"}]'
         run.googleapis.com/vpc-access-egress: private-ranges-only
         autoscaling.knative.dev/minScale: "0"
         autoscaling.knative.dev/maxScale: "10" # 10 * 12 = 120 max DB conns (<= 135 role limit < 200 cap)
@@ -32,8 +32,10 @@ spec:
           env:
             - name: DATABASE_URL
               value: "postgresql://${DB_RUNTIME_ROLE_URLENC}@127.0.0.1:6432/postgres?connect_timeout=35&pgbouncer=true"
+            - name: VIBE_PROJECT_ID
+              value: "${PROJECT_ID}"
             - name: VIBE_STATE_FOLDER
-              value: "gs://vibe-factory-state/tenants/${OWNER_SLUG}/${APP_SLUG}/"
+              value: "gs://${STATE_BUCKET}/tenants/${OWNER_SLUG}/${APP_SLUG}/"
           startupProbe:
             httpGet:
               path: /_vibe/alive
@@ -44,7 +46,7 @@ spec:
               port: 8080
 
         - name: pgbouncer
-          image: "${REGION}-docker.pkg.dev/prj-vibe-factory/golden-sidecars/pgbouncer:1.23"
+          image: "${REGION}-docker.pkg.dev/${PROJECT_ID}/golden-sidecars/pgbouncer:1.23"
           env:
             - name: DB_HOST
               value: "127.0.0.1"
@@ -72,7 +74,7 @@ spec:
         - name: alloydb-proxy
           image: gcr.io/alloydb-connectors/alloydb-auth-proxy:latest
           args:
-            - "projects/prj-vibe-factory/locations/${REGION}/clusters/${RESOURCE_ID}/instances/primary"
+            - "projects/${PROJECT_ID}/locations/${REGION}/clusters/${RESOURCE_ID}/instances/primary"
             - "--psc"
             - "--auto-iam-authn"
             - "--address=127.0.0.1"

@@ -65,4 +65,4 @@ Fetch bundled domain-neutral references via `get_skill_resources` as needed:
 
 ## 4. Composing With Cloud Run & AlloyDB Express Provisioning
 * If the project **already connects** to an AlloyDB instance, apply these schemas, queries, and Context Sets directly.
-* If the task requires **provisioning a scale-to-zero AlloyDB Express workspace, managing GCS object state in `prj-vibe-factory`, or deploying to Cloud Run**, call `lookup_skill` for **`vibe-express-shared`**.
+* If the task requires **provisioning a scale-to-zero AlloyDB Express workspace, managing GCS object state in a GCP Housing Project, or deploying to Cloud Run**, call `lookup_skill` for **`vibe-express-shared`**.

@@ -123,6 +123,11 @@ class VibeProvisionerMCP:
              server-verified `_OWNER_EMAIL` so builders never hold `cloudbuild.builds.create`.
         """
         verified_email, verified_sub = extract_verified_iap_identity(headers, payload)
+        req_project = str(payload.get("project_id", self.project_id)).strip()
+        if req_project != self.project_id:
+            raise IdentityBindingError(
+                f"HOUSING_PROJECT_MISMATCH: Provisioner serves `{self.project_id}`, got `{req_project}`."
+            )
         app_name = str(payload.get("app_name", ""))
         region = str(payload.get("region", "us-west1"))
         bundle_gcs_uri = str(payload.get("bundle_gcs_uri", ""))

@@ -1,11 +1,15 @@
 # ============================================================================
-# One-Time Platform Paved Road: Shared-Project Vibe Factory (`prj-vibe-factory`)
-# Enforces Z3 Formal Invariants T1-T6 at the GCP Infrastructure Layer:
-#   - Pre-warmed AlloyDB Service Agent Vertex AI IAM (0s latency on ~2s births)
-#   - Shared VPC with strict Cloud Run East-West DENY firewall (`T3`)
-#   - Hierarchical Namespace GCS bucket with Public Access Prevention enforced
-#   - Least-privilege `VibeBuilderScopedDeveloper` custom role (no `actAs` / `delete`)
-#   - Privileged `sa-vibe-provisioner` & `sa-vibe-deployer` broker identities
+# Housing Project Bootstrap (`infra/terraform/main.tf`)
+#
+# Provisions ANY customer GCP project (`var.project_id`) as a governed
+# Multi-Tenant Vibe Housing Project enforcing Z3 Theorems T1-T7:
+#   1. Pre-warmed AlloyDB Service Agent Vertex AI IAM (`0s` delay on ~2s births)
+#   2. Dedicated VPC + Cloud Run East-West DENY firewall (`T3`)
+#   3. Globally unique `<project_id>-vibe-state` HNS GCS bucket (`public_access_prevention = enforced`)
+#   4. Project-level Org Policies blocking SA JSON key creation
+#   5. Least-privilege `VibeBuilderScopedDeveloper` custom role + Broker SAs
+#   6. IAM Deny Policy blocking direct `cloudbuild.builds.create` & `setIamPolicy` (`T7`)
+#   7. Optional IAP-protected `vibe-provisioner` Cloud Run control-plane service
 # ============================================================================
 
 terraform {
@@ -13,6 +17,10 @@ terraform {
   required_providers {
     google = {
       source  = "hashicorp/google"
+      version = ">= 6.0.0"
+    }
+    google-beta = {
+      source  = "hashicorp/google-beta"
       version = ">= 6.0.0"
     }
   }
@@ -23,12 +31,21 @@ provider "google" {
   region  = var.region
 }
 
+provider "google-beta" {
+  project = var.project_id
+  region  = var.region
+}
+
 data "google_project" "vibe_host" {
   project_id = var.project_id
 }
 
-# 1. Enable Required GCP Services Once
 locals {
+  state_bucket_name = var.state_bucket_name != "" ? var.state_bucket_name : "${var.project_id}-vibe-state"
+  tag_namespace     = var.org_tag_namespace != "" ? var.org_tag_namespace : var.org_id
+  egress_subnet     = "vibe-egress-${var.region}"
+  psc_subnet        = "vibe-psc-${var.region}"
+
   required_apis = [
     "alloydb.googleapis.com",
     "aiplatform.googleapis.com",
@@ -41,6 +58,7 @@ locals {
     "iam.googleapis.com",
     "iap.googleapis.com",
     "monitoring.googleapis.com",
+    "orgpolicy.googleapis.com",
     "run.googleapis.com",
     "servicenetworking.googleapis.com",
     "storage.googleapis.com",
@@ -48,6 +66,7 @@ locals {
   ]
 }
 
+# 1. Enable Required GCP Services
 resource "google_project_service" "apis" {
   for_each           = toset(local.required_apis)
   project            = var.project_id
@@ -57,7 +76,7 @@ resource "google_project_service" "apis" {
 
 # 2. Pre-Warmed AlloyDB Service Agent -> Vertex AI (`0s` IAM Delay on ~2s Express Birth!)
 resource "google_project_service_identity" "alloydb_sa" {
-  provider   = google
+  provider   = google-beta
   project    = var.project_id
   service    = "alloydb.googleapis.com"
   depends_on = [google_project_service.apis]
@@ -69,15 +88,42 @@ resource "google_project_iam_member" "alloydb_vertex_user" {
   member  = "serviceAccount:${google_project_service_identity.alloydb_sa.email}"
 }
 
-# 3. Shared VPC + Zero East-West Lateral Movement Firewalls (Theorem T3)
+# 3. Project-Scoped Organization Policies (Zero Static Keys, Zero Public VMs)
+resource "google_org_policy_policy" "disable_sa_key_creation" {
+  count  = var.enforce_project_org_policies ? 1 : 0
+  name   = "projects/${var.project_id}/policies/iam.disableServiceAccountKeyCreation"
+  parent = "projects/${var.project_id}"
+
+  spec {
+    rules {
+      enforce = "TRUE"
+    }
+  }
+  depends_on = [google_project_service.apis]
+}
+
+resource "google_org_policy_policy" "disable_vm_external_ip" {
+  count  = var.enforce_project_org_policies ? 1 : 0
+  name   = "projects/${var.project_id}/policies/compute.vmExternalIpAccess"
+  parent = "projects/${var.project_id}"
+
+  spec {
+    rules {
+      deny_all = "TRUE"
+    }
+  }
+  depends_on = [google_project_service.apis]
+}
+
+# 4. Housing VPC + Zero East-West Lateral Movement Firewalls (Theorem T3)
 resource "google_compute_network" "vibe_vpc" {
-  name                    = "vibe-shared-vpc"
+  name                    = var.vpc_network_name
   auto_create_subnetworks = false
   depends_on              = [google_project_service.apis]
 }
 
 resource "google_compute_subnetwork" "cloudrun_egress" {
-  name                     = "vibe-egress-${var.region}"
+  name                     = local.egress_subnet
   ip_cidr_range            = var.egress_subnet_cidr
   region                   = var.region
   network                  = google_compute_network.vibe_vpc.id
@@ -85,14 +131,13 @@ resource "google_compute_subnetwork" "cloudrun_egress" {
 }
 
 resource "google_compute_subnetwork" "alloydb_psc" {
-  name                     = "vibe-psc-${var.region}"
+  name                     = local.psc_subnet
   ip_cidr_range            = var.psc_subnet_cidr
   region                   = var.region
   network                  = google_compute_network.vibe_vpc.id
   private_ip_google_access = true
 }
 
-# Deny ALL pod-to-pod east-west traffic inside the shared Cloud Run egress subnet
 resource "google_compute_firewall" "deny_east_west_pods" {
   name               = "vibe-deny-east-west-pods"
   network            = google_compute_network.vibe_vpc.name
@@ -106,7 +151,6 @@ resource "google_compute_firewall" "deny_east_west_pods" {
   }
 }
 
-# Allow TCP:5432 egress strictly from Cloud Run pods -> AlloyDB PSC subnet
 resource "google_compute_firewall" "allow_egress_to_alloydb_psc" {
   name               = "vibe-allow-cloudrun-to-alloydb-psc"
   network            = google_compute_network.vibe_vpc.name
@@ -121,9 +165,9 @@ resource "google_compute_firewall" "allow_egress_to_alloydb_psc" {
   }
 }
 
-# 4. Single Hierarchical Namespace GCS Bucket (Tenant Managed Folders + Coldline Cryo)
+# 5. Hierarchical Namespace GCS Bucket (Tenant Managed Folders + Coldline Cryo)
 resource "google_storage_bucket" "vibe_state" {
-  name                        = var.state_bucket_name
+  name                        = local.state_bucket_name
   location                    = var.region
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
@@ -146,7 +190,7 @@ resource "google_storage_bucket" "vibe_state" {
   depends_on = [google_project_service.apis]
 }
 
-# 5. Artifact Registry Repositories (App Containers + Golden PgBouncer Sidecar)
+# 6. Artifact Registry Repositories (App Containers + Golden PgBouncer Sidecar)
 resource "google_artifact_registry_repository" "vibe_apps" {
   location      = var.region
   repository_id = "vibe-apps"
@@ -163,7 +207,7 @@ resource "google_artifact_registry_repository" "golden_sidecars" {
   depends_on    = [google_project_service.apis]
 }
 
-# 6. Immutable Resource Manager Tag Keys (Dual-Key ABAC — Theorem T1)
+# 7. Immutable Resource Manager Tag Keys (Dual-Key ABAC — Theorem T1)
 resource "google_tags_tag_key" "vibe_owner" {
   parent      = "organizations/${var.org_id}"
   short_name  = "vibe-owner"
@@ -176,11 +220,11 @@ resource "google_tags_tag_key" "vibe_app" {
   description = "Canonical app_slug bound by vibe-provisioner."
 }
 
-# 7. Least-Privilege Custom Builder Role (Zero `delete`, `setIamPolicy`, `actAs`, `tagBindings`)
+# 8. Least-Privilege Custom Builder Role (Zero `delete`, `setIamPolicy`, `actAs`, `tagBindings`)
 resource "google_project_iam_custom_role" "vibe_builder_scoped" {
   role_id     = "VibeBuilderScopedDeveloper"
   title       = "Vibe Builder Scoped Developer"
-  description = "Read/connect/update strictly under dual-key ABAC CEL (`vibe--<owner>--` + Tag)."
+  description = "Read/connect strictly under dual-key ABAC CEL (`vibe--<owner>--` + Tag)."
   permissions = [
     "alloydb.clusters.get",
     "alloydb.instances.get",
@@ -191,7 +235,7 @@ resource "google_project_iam_custom_role" "vibe_builder_scoped" {
   ]
 }
 
-# 8. Privileged Broker Identities (Control Plane & Deploy Broker ONLY)
+# 9. Privileged Broker Identities (Control Plane & Deploy Broker ONLY)
 resource "google_service_account" "vibe_provisioner" {
   account_id   = "sa-vibe-provisioner"
   display_name = "Vibe Provisioner MCP Control Plane"
@@ -207,7 +251,6 @@ resource "google_service_account" "vibe_day2_ops" {
   display_name = "Vibe Day-2 Autonomous Ops (IAP-Gated Backup, Cryo-Freeze, Graduation)"
 }
 
-# Deploy Broker holds Cloud Run & Artifact Registry rollout privileges (Builders do NOT!)
 resource "google_project_iam_member" "deployer_roles" {
   for_each = toset([
     "roles/run.admin",
@@ -238,7 +281,7 @@ resource "google_project_iam_member" "provisioner_roles" {
 resource "google_project_iam_member" "day2_ops_roles" {
   for_each = toset([
     "roles/alloydb.admin",
-    "roles/monitoring.viewer", # Queries exogenous Cloud Run IAP metrics (`T6`)
+    "roles/monitoring.viewer",
     "roles/storage.objectAdmin",
     "roles/workflows.invoker",
   ])
@@ -247,10 +290,45 @@ resource "google_project_iam_member" "day2_ops_roles" {
   member  = "serviceAccount:${google_service_account.vibe_day2_ops.email}"
 }
 
-# 9. Hard IAM Deny Policy (Overrides any accidental project Allow grant — Theorem T7)
-# Blocks builders from calling `gcloud builds submit` directly (preventing `_OWNER_EMAIL`
-# substitution spoofing), opening `--allow-unauthenticated` (`services.setIamPolicy`),
-# or mutating `vibe-owner` Resource Manager Tags.
+# 10. Optional IAP-Protected `vibe-provisioner` Cloud Run Service
+resource "google_cloud_run_v2_service" "vibe_provisioner_mcp" {
+  provider     = google-beta
+  count        = var.provisioner_image != "" ? 1 : 0
+  name         = "vibe-provisioner"
+  location     = var.region
+  launch_stage = "BETA"
+  iap_enabled  = true
+
+  template {
+    service_account = google_service_account.vibe_provisioner.email
+    containers {
+      image = var.provisioner_image
+      env {
+        name  = "VIBE_PROJECT_ID"
+        value = var.project_id
+      }
+      env {
+        name  = "VIBE_REGION"
+        value = var.region
+      }
+      env {
+        name  = "VIBE_STATE_BUCKET"
+        value = google_storage_bucket.vibe_state.name
+      }
+      env {
+        name  = "VIBE_ORG_TAG_NAMESPACE"
+        value = local.tag_namespace
+      }
+      env {
+        name  = "VIBE_WORKFORCE_POOL"
+        value = var.workforce_pool_id
+      }
+    }
+  }
+  depends_on = [google_project_service.apis]
+}
+
+# 11. Hard IAM Deny Policy (Overrides any accidental project Allow grant — Theorem T7)
 resource "google_iam_deny_policy" "vibe_block_builder_escalation" {
   provider     = google-beta
   parent       = urlencode("cloudresourcemanager.googleapis.com/projects/${data.google_project.vibe_host.number}")

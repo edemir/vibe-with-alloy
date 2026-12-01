@@ -20,6 +20,17 @@ jobs:
       - name: Install Z3 SMT Solver
         run: pip install z3-solver
 
+      - name: Set up Terraform & Validate Housing Project Module
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.5"
+
+      - name: Validate `infra/terraform` Housing Project HCL
+        working-directory: infra/terraform
+        run: |
+          terraform init -backend=false
+          terraform validate
+
       - name: Run Policy Engine & Static Linter Tests
         run: python3 formal-proofs/test_policy_and_linter.py
 
@@ -29,5 +40,5 @@ jobs:
       - name: Run Skill Eval Grader Calibration Suite
         run: python3 evals/test_evals_suite.py
 
-      - name: Run Z3 Formal Security Proofs (Theorems T1-T6)
+      - name: Run Z3 Formal Security Proofs (Theorems T1-T7)
         run: python3 -u formal-proofs/verify_vibe_security.py

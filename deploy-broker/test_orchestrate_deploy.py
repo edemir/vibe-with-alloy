@@ -23,15 +23,24 @@ from server import IdentityBindingError, VibeProvisionerMCP  # noqa: E402
 SERVICE_TMPL = REPO_ROOT / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
 
 
-def render_valid_manifest(email: str, app_name: str, region: str = "us-west1") -> str:
-    spec = build_workspace_spec(email, "sub-test", app_name, region=region)
+def render_valid_manifest(
+    email: str,
+    app_name: str,
+    region: str = "us-west1",
+    project_id: str = "prj-vibe-factory",
+) -> str:
+    spec = build_workspace_spec(email, "sub-test", app_name, region=region, project_id=project_id)
     return string.Template(SERVICE_TMPL.read_text(encoding="utf-8")).safe_substitute(
+        PROJECT_ID=spec.project_id,
+        STATE_BUCKET=spec.state_bucket,
+        VPC_NETWORK=spec.vpc_network,
+        VPC_SUBNET=spec.vpc_subnet,
         RESOURCE_ID=spec.resource_id,
         OWNER_SLUG=spec.owner_slug,
         APP_SLUG=spec.app_slug,
         REGION=spec.region,
         RUNTIME_SA_EMAIL=spec.runtime_sa_email,
-        APP_IMAGE_DIGEST=f"{region}-docker.pkg.dev/prj-vibe-factory/vibe-apps/{spec.resource_id}:latest",
+        APP_IMAGE_DIGEST=f"{region}-docker.pkg.dev/{spec.project_id}/vibe-apps/{spec.resource_id}:latest",
         DB_RUNTIME_ROLE_URLENC=spec.db_runtime_role.replace("@", "%40"),
     )
 
@@ -255,6 +264,47 @@ metadata:
             joined = "\n".join(report.errors)
             self.assertIn("CONTEXT_SET_MISSING_SECTION", joined)
             self.assertIn("CONTEXT_SET_LEGACY_NL", joined)
+
+    def test_custom_housing_project_end_to_end_orchestration(self) -> None:
+        """Verifies `vibe_workspace_spec.py --project-id` + `orchestrate_deploy` on a custom Housing Project."""
+        import subprocess
+
+        custom_project = "acme-mktg-vibe-host"
+        spec_cli = REPO_ROOT / "skills" / "vibe-express-shared" / "scripts" / "vibe_workspace_spec.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            app_dir = Path(tmp)
+            svc_path = app_dir / "service.yaml"
+            subprocess.run(
+                [
+                    sys.executable, str(spec_cli),
+                    "--project-id", custom_project,
+                    "--region", "europe-west1",
+                    "--email", "growth@acme.com",
+                    "--app", "campaign-hub",
+                    "--render-service-yaml", str(svc_path),
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            manifest_txt = svc_path.read_text(encoding="utf-8")
+            self.assertNotIn("prj-vibe-factory", manifest_txt)
+            self.assertIn("acme-mktg-vibe-host-vibe-state", manifest_txt)
+            self.assertIn("projects/acme-mktg-vibe-host/locations/europe-west1/clusters/", manifest_txt)
+
+            report = orchestrate_deploy(
+                owner_email="growth@acme.com",
+                workforce_sub="sub-growth",
+                app_name="campaign-hub",
+                app_dir=app_dir,
+                service_yaml_path=svc_path,
+                region="europe-west1",
+                project_id=custom_project,
+                mode="broker",
+                apply=False,
+            )
+            self.assertTrue(report.ok, f"Custom Housing Project failed orchestration: {report.errors}")
+            self.assertIn("acme-mktg-vibe-host", report.pinned_image_digest)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
-"""Brokered IAM, Naming, and Network Policy Engine for Shared-Project Vibe Factory.
+"""Brokered IAM, Naming, and Network Policy Engine for Any Vibe Housing Project.
 
-Enforces the formally verified V2 invariants inside a single GCP Shared Project
-(`prj-vibe-factory`):
+Enforces the formally verified V2 invariants inside a parameterized GCP Housing
+Project (`project_id`, configured via `vibe-housing.json` or environment/CLI inputs):
   1. Prefix-collision-free canonical identifiers (`vibe--<owner_slug>--<app_slug>`).
   2. Dual-key ABAC CEL conditions (canonical resource name + immutable GCP Tag).
   3. Resource-level `actAs` binding (zero project-wide SA impersonation).
@@ -12,23 +12,69 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
+import os
+from pathlib import Path
 import re
+from typing import Any
 
-SHARED_PROJECT_ID = "prj-vibe-factory"
-ORG_TAG_NAMESPACE = "acme-org"
-STATE_BUCKET = "vibe-factory-state"
+# Fallback constants used ONLY when neither explicit args, `vibe-housing.json`,
+# nor `VIBE_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` are supplied.
+SHARED_PROJECT_ID = os.environ.get("VIBE_PROJECT_ID") or os.environ.get("GOOGLE_CLOUD_PROJECT") or "prj-vibe-factory"
+ORG_TAG_NAMESPACE = os.environ.get("VIBE_ORG_TAG_NAMESPACE") or "acme-org"
+DEFAULT_WORKFORCE_POOL = os.environ.get("VIBE_WORKFORCE_POOL") or "acme-workforce"
 
-# Strict grammars proven collision-free in formal-proofs/verify_vibe_security.py
+PROJECT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 OWNER_ALNUM_RE = re.compile(r"^[a-z][a-z0-9]{2,19}$")
 APP_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,22}[a-z0-9]$")
 
 
+def resolve_default_state_bucket(project_id: str, explicit_bucket: str | None = None) -> str:
+    """Resolves the HNS GCS bucket name for a given Housing Project.
+
+    Matches `infra/terraform/main.tf` (`<project_id>-vibe-state`), while preserving
+    `vibe-factory-state` for legacy `prj-vibe-factory` compatibility if unconfigured.
+    """
+    if explicit_bucket:
+        return explicit_bucket.strip()
+    env_bucket = os.environ.get("VIBE_STATE_BUCKET", "").strip()
+    if env_bucket:
+        return env_bucket
+    if project_id == "prj-vibe-factory":
+        return "vibe-factory-state"
+    return f"{project_id}-vibe-state"
+
+
+def load_housing_config(config_path: Path | None = None) -> dict[str, Any]:
+    """Loads `vibe-housing.json` emitted by `terraform output -raw housing_config_json`."""
+    candidates: list[Path] = []
+    if config_path:
+        candidates.append(config_path)
+    env_cfg = os.environ.get("VIBE_HOUSING_CONFIG")
+    if env_cfg:
+        candidates.append(Path(env_cfg))
+    candidates.extend([
+        Path.cwd() / "vibe-housing.json",
+        Path(__file__).resolve().parent.parent / "vibe-housing.json",
+    ])
+    for candidate in candidates:
+        if candidate.is_file():
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    return {}
+
+
 @dataclass(frozen=True)
 class VibeWorkspaceSpec:
-    """Immutable specification of an isolated app slice inside `prj-vibe-factory`."""
+    """Immutable specification of an isolated app slice inside a Housing Project."""
 
     project_id: str
     region: str
+    state_bucket: str
+    vpc_network: str
+    vpc_subnet: str
+    org_tag_namespace: str
     owner_email: str
     owner_slug: str
     app_slug: str
@@ -38,19 +84,18 @@ class VibeWorkspaceSpec:
     builder_principal: str    # Workforce Identity principal URI
     db_builder_role: str      # Scoped IAM Postgres role for Antigravity Devbox
     db_runtime_role: str      # Scoped IAM Postgres role for Cloud Run pods
-    gcs_managed_folder: str   # gs://vibe-factory-state/tenants/<owner_slug>/<app_slug>/
+    gcs_managed_folder: str   # gs://<state_bucket>/tenants/<owner_slug>/<app_slug>/
+
+
+def validate_project_id(project_id: str) -> str:
+    pid = project_id.strip().lower()
+    if not PROJECT_ID_RE.match(pid):
+        raise ValueError(f"Invalid GCP Housing project_id {project_id!r}: must match ^[a-z][a-z0-9-]{{4,28}}[a-z0-9]$.")
+    return pid
 
 
 def derive_owner_slug(authenticated_email: str) -> str:
-    """Derives a hyphen-free canonical owner slug from a verified corporate email.
-
-    Why hyphen-free + 4-hex digest:
-      In a naive `vibe-<owner>-<app>` scheme where `owner` may contain hyphens,
-      `owner="maya", app="lin-pay"` collides with `owner="maya-lin", app="pay"`,
-      and `startsWith("vibe-maya-")` grants `maya` access to `maya-lin`'s resources.
-      Stripping non-alphanumerics and appending a 4-hex SHA-256 digest of the exact
-      email makes `derive_owner_slug` injective and strictly `[a-z0-9]+` (zero hyphens).
-    """
+    """Derives a hyphen-free canonical owner slug from a verified corporate email."""
     email = authenticated_email.strip().lower()
     if "@" not in email:
         raise ValueError(f"Invalid corporate email: {authenticated_email!r}")
@@ -81,32 +126,53 @@ def build_workspace_spec(
     authenticated_email: str,
     workforce_sub: str,
     app_name: str,
-    region: str = "us-west1",
-    project_id: str = SHARED_PROJECT_ID,
+    region: str | None = None,
+    project_id: str | None = None,
+    state_bucket: str | None = None,
+    vpc_network: str | None = None,
+    vpc_subnet: str | None = None,
+    org_tag_namespace: str | None = None,
+    workforce_pool_id: str | None = None,
+    housing_config_path: Path | None = None,
 ) -> VibeWorkspaceSpec:
-    """Constructs all canonical names and scoped principals for a shared-project app."""
+    """Constructs all canonical names and scoped principals for a Housing Project app."""
+    cfg = load_housing_config(housing_config_path)
+
+    resolved_project = validate_project_id(
+        project_id or cfg.get("project_id") or SHARED_PROJECT_ID
+    )
+    resolved_region = (region or cfg.get("region") or os.environ.get("VIBE_REGION") or "us-west1").strip()
+    resolved_bucket = resolve_default_state_bucket(
+        resolved_project, explicit_bucket=state_bucket or cfg.get("state_bucket")
+    )
+    resolved_vpc = (vpc_network or cfg.get("vpc_network") or "vibe-shared-vpc").strip()
+    resolved_subnet = (vpc_subnet or cfg.get("vpc_subnet") or f"vibe-egress-{resolved_region}").strip()
+    resolved_tag_ns = (org_tag_namespace or cfg.get("org_tag_namespace") or ORG_TAG_NAMESPACE).strip()
+    resolved_pool = (workforce_pool_id or cfg.get("workforce_pool_id") or DEFAULT_WORKFORCE_POOL).strip()
+
     owner_slug = derive_owner_slug(authenticated_email)
     app_slug = validate_app_slug(app_name)
 
-    # Double-hyphen (`--`) separates segments unambiguously because neither
-    # `owner_slug` (no hyphens at all) nor `app_slug` (no `--`) can contain `--`.
     resource_id = f"vibe--{owner_slug}--{app_slug}"
     if len(resource_id) > 63:
         raise ValueError(f"Resource ID exceeds 63-char GCP DNS limit: {resource_id}")
 
-    # GCP Service Account IDs have a stricter 30-char max limit.
     pair_hash8 = hashlib.sha256(f"{owner_slug}:{app_slug}".encode("utf-8")).hexdigest()[:8]
-    runtime_sa_id = f"vrt-{owner_slug[:14]}-{pair_hash8}"  # max 4 + 14 + 1 + 8 = 27 chars
-    runtime_sa_email = f"{runtime_sa_id}@{project_id}.iam.gserviceaccount.com"
+    runtime_sa_id = f"vrt-{owner_slug[:14]}-{pair_hash8}"
+    runtime_sa_email = f"{runtime_sa_id}@{resolved_project}.iam.gserviceaccount.com"
 
     builder_principal = (
         f"principal://iam.googleapis.com/locations/global/"
-        f"workforcePools/acme-workforce/subject/{workforce_sub}"
+        f"workforcePools/{resolved_pool}/subject/{workforce_sub}"
     )
 
     return VibeWorkspaceSpec(
-        project_id=project_id,
-        region=region,
+        project_id=resolved_project,
+        region=resolved_region,
+        state_bucket=resolved_bucket,
+        vpc_network=resolved_vpc,
+        vpc_subnet=resolved_subnet,
+        org_tag_namespace=resolved_tag_ns,
         owner_email=authenticated_email.strip().lower(),
         owner_slug=owner_slug,
         app_slug=app_slug,
@@ -115,27 +181,16 @@ def build_workspace_spec(
         runtime_sa_email=runtime_sa_email,
         builder_principal=builder_principal,
         db_builder_role=f"vibe_builder_{owner_slug}",
-        db_runtime_role=f"{runtime_sa_id}@{project_id}.iam",
-        gcs_managed_folder=f"gs://{STATE_BUCKET}/tenants/{owner_slug}/{app_slug}/",
+        db_runtime_role=f"{runtime_sa_id}@{resolved_project}.iam",
+        gcs_managed_folder=f"gs://{resolved_bucket}/tenants/{owner_slug}/{app_slug}/",
     )
 
 
-def generate_iam_bindings(spec: VibeWorkspaceSpec) -> dict:
-    """Generates least-privilege ABAC & resource-level IAM bindings for the slice.
-
-    Key Security Properties (Formally Verified in Theorem 1, 2 & 3):
-      - Builder receives NO `alloydb.clusters.create`, NO `run.services.setIamPolicy`,
-        NO `resourcemanager.tagBindings.*`, and NO project-level `iam.serviceAccounts.actAs`.
-      - Builder's Cloud Run & AlloyDB developer permissions require BOTH:
-          (a) Canonical `--` prefix match `vibe--<owner_slug>--`, AND
-          (b) Immutable Resource Manager Tag `acme-org/vibe-owner == <owner_slug>`.
-      - Runtime Service Account (`vrt-...`) is granted `roles/alloydb.client` ONLY on
-        its exact Express cluster URI + `roles/storage.objectUser` ONLY on its exact
-        GCS Managed Folder.
-    """
+def generate_iam_bindings(spec: VibeWorkspaceSpec) -> dict[str, Any]:
+    """Generates least-privilege ABAC & resource-level IAM bindings for the slice."""
     prefix = f"vibe--{spec.owner_slug}--"
     builder_cel = (
-        f"resource.matchTag('{ORG_TAG_NAMESPACE}/vibe-owner', '{spec.owner_slug}') && "
+        f"resource.matchTag('{spec.org_tag_namespace}/vibe-owner', '{spec.owner_slug}') && "
         f"("
         f"resource.name.extract('/services/{{svc}}').startsWith('{prefix}') || "
         f"resource.name.extract('/clusters/{{cls}}').startsWith('{prefix}')"
@@ -152,8 +207,8 @@ def generate_iam_bindings(spec: VibeWorkspaceSpec) -> dict:
 
     return {
         "resource_tags": {
-            f"{ORG_TAG_NAMESPACE}/vibe-owner": spec.owner_slug,
-            f"{ORG_TAG_NAMESPACE}/vibe-app": spec.app_slug,
+            f"{spec.org_tag_namespace}/vibe-owner": spec.owner_slug,
+            f"{spec.org_tag_namespace}/vibe-app": spec.app_slug,
         },
         "resource_labels": {
             "vibe_owner": spec.owner_slug,
@@ -163,11 +218,6 @@ def generate_iam_bindings(spec: VibeWorkspaceSpec) -> dict:
         "project_conditional_bindings": [
             {
                 "role": "roles/VibeBuilderScopedDeveloper",
-                # Custom role containing ONLY:
-                #   run.services.get, run.services.update (with Org Policy blocking IAP disable),
-                #   run.revisions.get, alloydb.clusters.get, alloydb.instances.connect
-                # Explicitly EXCLUDES:
-                #   *.delete, *.setIamPolicy, resourcemanager.tagBindings.*, iam.serviceAccounts.*
                 "members": [spec.builder_principal],
                 "condition": {
                     "title": f"vibe_owner_{spec.owner_slug}_dual_key",
@@ -184,13 +234,12 @@ def generate_iam_bindings(spec: VibeWorkspaceSpec) -> dict:
             },
         ],
         "service_account_resource_bindings": {
-            # Bound directly on the per-app SA resource — NEVER on the project!
             "resource": f"projects/{spec.project_id}/serviceAccounts/{spec.runtime_sa_email}",
             "role": "roles/iam.serviceAccountUser",
             "members": [spec.builder_principal],
         },
         "gcs_managed_folder_bindings": {
-            "bucket": STATE_BUCKET,
+            "bucket": spec.state_bucket,
             "managed_folder": f"tenants/{spec.owner_slug}/{spec.app_slug}/",
             "role": "roles/storage.objectUser",
             "members": [
