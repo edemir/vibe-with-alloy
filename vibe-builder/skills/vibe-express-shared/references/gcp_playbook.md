@@ -17,8 +17,8 @@ Apply only these **Housing-Project & AlloyDB Express (`POSTGRES_18`) Preview del
    - **Role Connection Quota:** Express caps `max_connections` at `200` and has no managed PgBouncer; enforce `ALTER ROLE "${DB_RUNTIME_ROLE}" CONNECTION LIMIT 120` in Postgres alongside `min_size=0, max_size=10` in the single-process app pool.
 
 3. **Scoped Tenant Storage & Build Identities:**
-   - Grant `roles/storage.objectAdmin` for `${RUNTIME_SA_EMAIL}` **strictly on the tenant GCS Managed Folder** (`${VIBE_STATE_FOLDER}`), never bucket- or project-wide; register `--type=IAM_BASED` AlloyDB users for `sa-vibe-provisioner@${PROJECT_ID}.iam` (`--superuser=true`), `${DB_RUNTIME_ROLE}`, and `${EMAIL}`.
-   - Submit Cloud Builds under `sa-vibe-deployer@${PROJECT_ID}.iam.gserviceaccount.com` (`CLOUD_LOGGING_ONLY`, staging in `gs://${STATE_BUCKET}/cloudbuild-staging/source`).
+   - Grant `roles/storage.objectAdmin` for `${RUNTIME_SA_EMAIL}` (and `sa-vibe-provisioner@${PROJECT_ID}.iam.gserviceaccount.com` when streaming `pg_dump` snapshots) **strictly on the tenant GCS Managed Folder** (`${VIBE_STATE_FOLDER}`), never bucket- or project-wide; register `--type=IAM_BASED` AlloyDB users for `sa-vibe-provisioner@${PROJECT_ID}.iam` (`--superuser=true`), `${DB_RUNTIME_ROLE}`, and `${EMAIL}`.
+   - Submit Cloud Builds under `sa-vibe-deployer@${PROJECT_ID}.iam.gserviceaccount.com` (`CLOUD_LOGGING_ONLY`, staging in the isolated `gs://${STATE_BUCKET}/cloudbuild-staging/source` Managed Folder).
 
 4. **Conditional VPC Schema Bootstrap & Migrations:**
    - **Skip DB jobs on UI/code-only iterations** — run migrations only on initial bootstrap or when `migrations/*.sql` changes.

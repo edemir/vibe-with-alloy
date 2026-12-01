@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Static Security, Connection-Storm, and FinOps Policy Gate (`vibe_lint.py`).
+"""Static Security, AST Integrity, Connection-Storm, and FinOps Policy Gate (`vibe_lint.py`).
 
-Validates Cloud Run `service.yaml` manifests (via standard `PyYAML` `safe_load_all`)
-and application source / SQL files against the invariants required for shared
-AlloyDB Express + Cloud Run (`--iap`) deployments.
+Validates Cloud Run `service.yaml` manifests (via `_UniqueKeySafeLoader` on `PyYAML`
+to block duplicate-key and merge-key parser differentials) and application source /
+SQL files against the formal invariants proven in `verify_vibe_security.py` (T1-T10).
 """
 
 from __future__ import annotations
@@ -30,10 +30,16 @@ PINGER_PATTERNS = [
 ]
 
 DESTRUCTIVE_SQL_PATTERNS = [
-    (re.compile(r"\bDROP\s+(TABLE|COLUMN)\b", re.I),
-     "RING1_DDL_BLOCK: Raw DROP TABLE/COLUMN detected; move table to `_vibe_recycle_bin` or rename column."),
+    (re.compile(r"\bDROP\s+(TABLE|COLUMN|SCHEMA)\b", re.I),
+     "RING1_DDL_BLOCK: Raw DROP TABLE/COLUMN/SCHEMA detected; move table to `_vibe_recycle_bin` or rename column."),
     (re.compile(r"\bTRUNCATE\s+TABLE\b", re.I),
      "RING1_DDL_BLOCK: Raw TRUNCATE TABLE detected; blocked by Ring-1 V2 trigger."),
+    (re.compile(r"\bALTER\s+TRIGGER\b[^;]*\b_vibe_", re.I),
+     "RING1_TRIGGER_TAMPER: Renaming or altering `_vibe_*` protection triggers is forbidden."),
+    (re.compile(r"set_config\s*\(\s*['\"]app\.iap_user_email['\"]\s*,[^,]+,\s*false\s*\)", re.I),
+     "SESSION_GUC_POOL_BLEED: `set_config('app.iap_user_email', ..., false)` leaks identity across pooled connections; pass `true` (transaction-local)."),
+    (re.compile(r"headers\.get\s*\(\s*['\"]x-(forwarded-user|user-email)['\"]", re.I),
+     "SPOOFABLE_AUTH_HEADER: Never trust `X-Forwarded-User` or `X-User-Email`; extract verified identity from IAP `X-Goog-Authenticated-User-Email`."),
     (re.compile(r"google_columnar_engine_add\s*\([^)]*iceberg", re.I),
      "ICEBERG_COLUMNAR_TRAP: Never call google_columnar_engine_add on Iceberg tables under Express 400MB cap."),
     (re.compile(r"\b(CREATE\s+EXTENSION[^;]*\bage\b|GRAPH_TABLE\s*\()", re.I),
@@ -54,6 +60,25 @@ SKIP_SOURCE_DIRS = {
 }
 
 
+class _UniqueKeySafeLoader(yaml.SafeLoader):
+    """PyYAML SafeLoader subclass that rejects duplicate keys and `<<` merge keys."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+        mapping: dict[Any, Any] = {}
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                raise yaml.constructor.ConstructorError(
+                    None, None, "MANIFEST_UNSAFE_YAML: YAML merge key `<<` is forbidden.", key_node.start_mark
+                )
+            key = self.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"MANIFEST_DUPLICATE_KEY: Duplicate YAML key {key!r}.", key_node.start_mark
+                )
+            mapping[key] = self.construct_object(value_node, deep=deep)
+        return mapping
+
+
 def extract_container_env(container: dict[str, Any]) -> dict[str, str]:
     env_map: dict[str, str] = {}
     for entry in container.get("env") or []:
@@ -63,9 +88,9 @@ def extract_container_env(container: dict[str, Any]) -> dict[str, str]:
 
 
 def lint_service_manifest(manifest_text: str) -> list[str]:
-    """Checks Cloud Run service AST against formal connection, IAP, and VPC invariants."""
+    """Checks Cloud Run service AST against formal namespace, SA, digest, IAP, VPC, and pool invariants."""
     try:
-        docs = list(yaml.safe_load_all(manifest_text))
+        docs = list(yaml.load_all(manifest_text, Loader=_UniqueKeySafeLoader))
     except yaml.YAMLError as exc:
         return [f"MANIFEST_SYNTAX: {exc}"]
 
@@ -79,13 +104,19 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
     svc_annotations = metadata.get("annotations") if isinstance(metadata.get("annotations"), dict) else {}
     svc_name = str(metadata.get("name", ""))
 
+    owner_slug = ""
+    app_slug = ""
+    name_match = CANONICAL_NAME_RE.match(svc_name) if svc_name else None
     if not svc_name:
         errors.append("MANIFEST_NAME: Missing metadata.name in service.yaml.")
-    elif not CANONICAL_NAME_RE.match(svc_name) or "--" in svc_name.split("--", 2)[-1]:
+    elif not name_match or "--" in svc_name.split("--", 2)[-1]:
         errors.append(
             f"MANIFEST_NAMESPACE: Service name {svc_name!r} violates canonical "
             "`vibe--<alnum_owner>--<app>` collision-free grammar."
         )
+    else:
+        owner_slug = name_match.group("owner")
+        app_slug = name_match.group("app")
 
     iap_val = svc_annotations.get("run.googleapis.com/iap-enabled")
     if str(iap_val).lower() != "true":
@@ -99,6 +130,20 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
 
     if tmpl_ann.get("run.googleapis.com/vpc-access-egress") != "private-ranges-only":
         errors.append("SECURITY_VPC: `vpc-access-egress: private-ranges-only` is mandatory.")
+
+    # Verify dedicated per-tenant Runtime Service Account (never default compute, deployer, or provisioner SA)
+    sa_name = str(pod_spec.get("serviceAccountName", ""))
+    if not sa_name:
+        errors.append("RUNTIME_SA_SCOPE: `spec.template.spec.serviceAccountName` must be explicitly set.")
+    elif owner_slug:
+        expected_sa_re = re.compile(
+            rf"^(vrt|sa)-{re.escape(owner_slug[:14])}-[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$"
+        )
+        if not expected_sa_re.match(sa_name):
+            errors.append(
+                f"RUNTIME_SA_SCOPE: `serviceAccountName` {sa_name!r} must be a dedicated tenant runtime SA "
+                f"matching owner prefix `{owner_slug[:14]}` (never shared deployer/provisioner/default SA)."
+            )
 
     min_scale_raw = tmpl_ann.get("autoscaling.knative.dev/minScale")
     if str(min_scale_raw) != "0":
@@ -117,6 +162,10 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
 
     app_c = containers_by_name.get("app", {})
     prx_c = containers_by_name.get("alloydb-proxy", {})
+
+    app_image = str(app_c.get("image", ""))
+    if "@sha256:" not in app_image:
+        errors.append("IMMUTABLE_DIGEST: `app.image` must be pinned to an immutable `@sha256:` digest.")
 
     app_env = extract_container_env(app_c)
     pool_min_raw = app_env.get("VIBE_DB_POOL_MIN", "0")
@@ -148,6 +197,17 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
     if not ct_m or int(ct_m.group(1)) < 35:
         errors.append("COLD_WAKE_TIMEOUT: `connect_timeout` must be >= 35s to survive ~20s Express wake-up.")
 
+    state_folder = app_env.get("VIBE_STATE_FOLDER")
+    if state_folder is not None and owner_slug and app_slug:
+        expected_folder_re = re.compile(
+            rf"^gs://[a-z0-9._-]+/tenants/{re.escape(owner_slug)}/{re.escape(app_slug)}/$"
+        )
+        if not expected_folder_re.match(state_folder):
+            errors.append(
+                f"GCS_TENANT_FOLDER_MATCH: `VIBE_STATE_FOLDER` {state_folder!r} must match "
+                f"`gs://<bucket>/tenants/{owner_slug}/{app_slug}/` (with trailing `/`)."
+            )
+
     startup_probe = app_c.get("startupProbe") if isinstance(app_c.get("startupProbe"), dict) else {}
     http_get = startup_probe.get("httpGet") if isinstance(startup_probe.get("httpGet"), dict) else {}
     if http_get.get("path") != "/_vibe/alive":
@@ -160,14 +220,21 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
             errors.append("SHALLOW_PROBE: Cloud Run `app.livenessProbe.httpGet.path` must target `/_vibe/alive`.")
 
     proxy_args = [str(a) for a in (prx_c.get("args") or [])]
-    if "--psc" not in proxy_args or "--auto-iam-authn" not in proxy_args:
-        errors.append("AUTH_PROXY_FLAGS: AlloyDB Auth Proxy `args` requires `--psc` and `--auto-iam-authn`.")
+    if "--psc" not in proxy_args or "--auto-iam-authn" not in proxy_args or "--address=127.0.0.1" not in proxy_args:
+        errors.append(
+            "AUTH_PROXY_FLAGS: AlloyDB Auth Proxy `args` requires `--psc`, `--auto-iam-authn`, and `--address=127.0.0.1`."
+        )
+    if svc_name and not any(f"/clusters/{svc_name}/instances/" in a for a in proxy_args):
+        errors.append(
+            f"PROXY_CLUSTER_MATCH: AlloyDB Auth Proxy `args` must target `/clusters/{svc_name}/instances/` "
+            "(cross-tenant sidecar wiring forbidden)."
+        )
 
     return errors
 
 
 def lint_source_tree(src_dir: Path) -> list[str]:
-    """Scans source & SQL migrations for pingers and destructive DDL."""
+    """Scans source & SQL migrations for pingers, RLS bleed, header spoofing, and destructive DDL."""
     errors: list[str] = []
     if not src_dir.exists():
         return errors

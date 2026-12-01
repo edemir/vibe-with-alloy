@@ -43,7 +43,7 @@ Bundled declarative references & templates:
 ## 3. Cold-Wake UX & Pre-Deploy Self-Audit Checklist
 1. **`wakeUpSingleflight` + `350ms` Cached Shell:** Coalesce concurrent cold-start requests behind a single in-process `SELECT 1` wake mutex (`connect_timeout=35`) and stream wake status (`/_vibe/wake-status` SSE `waking` → `db_ready`).
 2. **Pre-Deploy Self-Audit (Verify Before Every `gcloud run services replace`):**
-   - `metadata.name` matches `^vibe--[a-z][a-z0-9]{2,19}--[a-z][a-z0-9-]{1,22}[a-z0-9]$` (no `--` in `app_slug`) and `run.googleapis.com/iap-enabled: "true"`.
-   - `vpc-access-egress: private-ranges-only`, `minScale: "0"`, and `maxScale * VIBE_DB_POOL_MAX <= 120` (with `VIBE_DB_POOL_MIN: "0"` and single-process app server).
-   - `app` `DATABASE_URL` connects to `127.0.0.1:5432` with `connect_timeout>=35`, `app` probes target `/_vibe/alive` (zero SQL), and `alloydb-proxy` passes `--psc --auto-iam-authn` with `:9090/startup`.
-   - No `DROP TABLE`/`DROP COLUMN`/`TRUNCATE`, `BYTEA`/base64 blobs, `make_public`/`allUsers`, `<@> ... DESC`, or periodic SQL timers in source or `migrations/`.
+   - Single-document YAML with zero duplicate/merge keys; `metadata.name` matches `^vibe--[a-z][a-z0-9]{2,19}--[a-z][a-z0-9-]{1,22}[a-z0-9]$` (no `--` in `app_slug`) and `run.googleapis.com/iap-enabled: "true"`.
+   - `serviceAccountName` is the dedicated tenant runtime SA (`vrt-<owner_prefix>-...@<project>.iam.gserviceaccount.com`), `app.image` is pinned to `@sha256:`, `vpc-access-egress: private-ranges-only`, `minScale: "0"`, and `maxScale * VIBE_DB_POOL_MAX <= 120` (`VIBE_DB_POOL_MIN: "0"`).
+   - `app` `DATABASE_URL` connects to `127.0.0.1:5432` (`connect_timeout>=35`), `VIBE_STATE_FOLDER` matches `gs://<bucket>/tenants/<owner_slug>/<app_slug>/` (with trailing `/`), `app` probes target `/_vibe/alive` (zero SQL), and `alloydb-proxy` passes `--psc --auto-iam-authn --address=127.0.0.1` targeting `/clusters/${RESOURCE_ID}/instances/primary` (`:9090/startup`).
+   - Every DB transaction sets `set_config('app.iap_user_email', $1, true)` (`is_local=true`, fed strictly from `X-Goog-Authenticated-User-Email`), and source/`migrations/` contain zero `DROP TABLE`/`COLUMN`/`SCHEMA`, `TRUNCATE`, `ALTER TRIGGER ... _vibe_`, `BYTEA`/base64 blobs, `make_public`/`allUsers`, `<@> ... DESC`, or periodic SQL timers.

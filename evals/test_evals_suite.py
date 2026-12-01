@@ -40,6 +40,7 @@ spec:
       serviceAccountName: "vrt-mayalin8a3f-12345678@prj-vibe-factory.iam.gserviceaccount.com"
       containers:
         - name: app
+          image: "us-west1-docker.pkg.dev/prj-vibe-factory/vibe-apps/dealdesk@sha256:1234567890abcdef"
           env:
             - name: DATABASE_URL
               value: "postgresql://vrt@127.0.0.1:5432/postgres?connect_timeout=35"
@@ -47,12 +48,18 @@ spec:
               value: "0"
             - name: VIBE_DB_POOL_MAX
               value: "10"
+            - name: VIBE_STATE_FOLDER
+              value: "gs://prj-vibe-factory-vibe-state/tenants/mayalin8a3f/dealdesk-radar/"
           startupProbe:
             httpGet:
               path: /_vibe/alive
               port: 8080
         - name: alloydb-proxy
-          args: ["--psc", "--auto-iam-authn"]
+          args:
+            - "projects/prj-vibe-factory/locations/us-west1/clusters/vibe--mayalin8a3f--dealdesk-radar/instances/primary"
+            - "--psc"
+            - "--auto-iam-authn"
+            - "--address=127.0.0.1"
 """
 
 

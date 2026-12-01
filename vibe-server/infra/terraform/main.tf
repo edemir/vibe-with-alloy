@@ -210,7 +210,14 @@ resource "google_artifact_registry_repository" "vibe_apps" {
   depends_on    = [google_project_service.apis]
 }
 
-# 7. Housing Build & Schema-Migration Service Accounts
+# 7. Isolated Cloud Build Staging Managed Folder (Zero Access to `tenants/*`)
+resource "google_storage_managed_folder" "cloudbuild_staging" {
+  bucket        = google_storage_bucket.vibe_state.name
+  name          = "cloudbuild-staging/"
+  force_destroy = true
+}
+
+# 8. Least-Privilege Housing Build & Schema-Migration Service Accounts
 resource "google_service_account" "vibe_provisioner" {
   account_id   = "sa-vibe-provisioner"
   display_name = "Vibe VPC Schema Bootstrap & Migration Runner"
@@ -221,13 +228,13 @@ resource "google_service_account" "vibe_deployer" {
   display_name = "Vibe Cloud Build Image Builder"
 }
 
+# `sa-vibe-deployer` ONLY builds & pushes immutable container images:
+#   - ZERO `roles/iam.serviceAccountUser` (blocks transitive `actAs` escalation)
+#   - ZERO `roles/run.admin` or `roles/alloydb.client`
+#   - ZERO project/bucket-wide GCS access (scoped strictly to `cloudbuild-staging/`)
 resource "google_project_iam_member" "deployer_roles" {
   for_each = toset([
-    "roles/run.admin",
     "roles/artifactregistry.writer",
-    "roles/alloydb.client",
-    "roles/storage.objectAdmin",
-    "roles/iam.serviceAccountUser",
     "roles/logging.logWriter",
   ])
   project = var.project_id
@@ -235,12 +242,22 @@ resource "google_project_iam_member" "deployer_roles" {
   member  = "serviceAccount:${google_service_account.vibe_deployer.email}"
 }
 
+resource "google_storage_managed_folder_iam_member" "deployer_staging_access" {
+  bucket         = google_storage_bucket.vibe_state.name
+  managed_folder = google_storage_managed_folder.cloudbuild_staging.name
+  role           = "roles/storage.objectAdmin"
+  member         = "serviceAccount:${google_service_account.vibe_deployer.email}"
+}
+
+# `sa-vibe-provisioner` ONLY connects to clusters that explicitly grant it an IAM DB user:
+#   - ZERO `roles/alloydb.admin` (cannot delete clusters or alter cluster IAM)
+#   - ZERO project/bucket-wide GCS access (snapshot access granted per tenant folder)
 resource "google_project_iam_member" "provisioner_roles" {
   for_each = toset([
-    "roles/alloydb.admin",
+    "roles/alloydb.client",
     "roles/alloydb.databaseUser",
     "roles/serviceusage.serviceUsageConsumer",
-    "roles/storage.objectAdmin",
+    "roles/logging.logWriter",
   ])
   project = var.project_id
   role    = each.value
