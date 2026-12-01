@@ -271,6 +271,9 @@ def _resolve_housing_config(explicit_path: Path | None) -> Path | None:
         matches = sorted(skills_root.glob("*/references/vibe-housing.json"))
         if matches:
             return matches[0].resolve()
+    user_matches = sorted(Path.home().glob(".*/skills/*/references/vibe-housing.json"))
+    if user_matches:
+        return user_matches[0].resolve()
     return None
 
 
