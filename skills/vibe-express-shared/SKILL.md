@@ -8,11 +8,11 @@ description: "Build, provision, and publish stateful internal company web apps a
 Apply these universal platform, isolation, liveness, and data-safety invariants whenever provisioning an AlloyDB Express workspace or deploying a stateful internal application onto Cloud Run inside an enterprise **GCP Housing Project**.
 
 Fetch bundled references, templates, and deterministic validators as needed:
-- `references/gcp_playbook.md` — Empirical GCP & PostgreSQL 18.4 live deployment playbook (`v1beta` IAM-only Express cluster creation, `ZONAL` auto-PSC primary flags, conditional VPC schema migrations, `sa-vibe-deployer` Cloud Build, and IAP sharing).
+- `references/gcp_playbook.md` — Concise Housing-Project platform deltas on top of standard [`google/skills`](https://github.com/google/skills) workflows.
 - `assets/platform_bootstrap_v2.sql` & `assets/service.tmpl.yaml` — Ring-1/2 SQL blast shield & 3-sidecar Knative starter template.
 - `scripts/vibe_workspace_spec.py` & `scripts/vibe_lint.py` — Deterministic SHA-256 identifier calculator and static AST/SQL policy gate.
 
-> **Composable Skill Note:** Whenever the application also requires vector search, hybrid `BM25`/`RUM` retrieval, governed NL2SQL (`QueryData` Context Sets), multimodal embeddings, `ltree` provenance, in-SQL Gemini (`ai.if`, `ai.rank`, `ai.generate`), `TimesFM`, recursive graphs, or Apache Iceberg scans, **also activate `alloydb-ai-data`**.
+> **Composable Skill Note:** Activate **`alloydb-ai-data`** whenever the app uses vector/hybrid search, `QueryData` Context Sets, multimodal embeddings, `ltree`, `ai.*` functions, `TimesFM`, recursive graphs, or Iceberg. Defer general GCP CLI, auth/ADC, and service syntax to [`google/skills`](https://github.com/google/skills) (`gcloud`, `google-cloud-recipe-auth`, `alloydb-basics`, `cloud-build-basics`, `cloud-run-basics`, `google-cloud-storage-basics`) when installed.
 
 ---
 

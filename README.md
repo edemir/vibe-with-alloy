@@ -4,16 +4,14 @@ Installable Antigravity Enterprise plugin, composable domain-neutral skills, bro
 
 ---
 
-## Install as an Antigravity Plugin (With Official `google/skills`)
+## Install With Official [`google/skills`](https://github.com/google/skills)
 
 ```bash
-# Official Google Cloud execution & Context Engineering plugins
-agy plugin install https://github.com/google/skills/plugins/cloud/data-cloud/alloydb
-agy plugin install https://github.com/google/skills/plugins/cloud/data-cloud/db-context-enrichment
-agy plugin install https://github.com/google/skills/plugins/cloud/google-cloud-developer
+# Official Google Cloud CLI, auth/ADC, onboarding & skill discovery plugin (`gcloud`, `google-cloud-recipe-auth`, `finding-google-skills`)
+npx skills add https://github.com/google/skills --skill gcloud --skill google-cloud-recipe-auth --skill alloydb-basics --skill cloud-run-basics --skill cloud-build-basics --skill google-cloud-storage-basics
 
-# Enterprise Shared-Project Guardrail & Vibe-Coding Layer
-agy plugin install https://github.com/edemir/vibe-with-alloy
+# Enterprise Shared-Project Guardrail & Vibe-Coding Layer (`alloydb-ai-data`, `vibe-express-shared`)
+npx skills add https://github.com/edemir/vibe-with-alloy
 ```
 
 ---
