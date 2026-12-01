@@ -57,23 +57,27 @@ python3 scripts/generate_workgroup_skill.py \
 │   └── sql/
 │       └── platform_bootstrap_v2.sql # Superuser Ring-1 V2 Postgres 18 Blast Shield
 ├── deploy-broker/                   # Governed 6-stage rollout pipeline (`sa-vibe-deployer` ONLY)
-│   ├── orchestrate_deploy.py        # Admission (T1/T2) -> lint/secret scan -> migrate -> Context Set -> `@sha256` rollout
+│   ├── orchestrate_deploy.py        # Admission (T1/T2/T7) -> lint/secret scan -> migrate -> Context Set -> `@sha256` rollout
 │   ├── cloudbuild.vibe.yaml         # Cloud Build pipeline running under `sa-vibe-deployer`
+│   ├── vibe_safe_migrate.sh         # Pre-DDL `zstd` `pg_dump` snapshot helper
 │   └── test_orchestrate_deploy.py
-├── skills/                          # Two composable, domain-neutral Antigravity skills
+├── scripts/
+│   └── generate_workgroup_skill.py  # Generates org-specific `<slug>-vibe-workgroup` zero-jargon skills from `vibe-housing.json`
+├── skills/                          # Two composable, domain-neutral Agent Skills
 │   ├── alloydb-ai-data/             # Capability skill (ScaNN, BM25, RUM, Context Sets, ai.if, TimesFM, Iceberg, GCS state)
 │   │   ├── SKILL.md
 │   │   └── references/
 │   │       ├── sql_recipes.sql
 │   │       └── context_set_example.json
-│   └── vibe-express-shared/         # Platform skill (Cloud Run 3-sidecar IAP, cold-wake UX, GCS pointers, deploy broker)
+│   └── vibe-express-shared/         # Platform skill (Cloud Run 3-sidecar IAP, cold-wake UX, GCS pointers, live GCP playbook)
 │       ├── SKILL.md
-│       ├── assets/service.tmpl.yaml
+│       ├── references/gcp_playbook.md
+│       ├── assets/
+│       │   ├── platform_bootstrap_v2.sql
+│       │   └── service.tmpl.yaml
 │       └── scripts/
 │           ├── vibe_workspace_spec.py
-│           ├── vibe_lint.py
-│           ├── vibe_safe_migrate.sh
-│           └── vibe_deploy.sh
+│           └── vibe_lint.py
 ├── formal-proofs/                   # Machine-checked Z3 SMT verification & policy unit tests
 │   ├── verify_vibe_security.py      # 6 Theorems (T1-T6): Non-Vacuity SAT -> V1 Exploits SAT -> V2 UNSAT
 │   └── test_policy_and_linter.py

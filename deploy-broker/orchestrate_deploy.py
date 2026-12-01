@@ -307,7 +307,7 @@ def orchestrate_deploy(
     # Stage 4: Ring-2 Pre-DDL Snapshot & Ordered SQL Migrations
     mig_dir = migrations_dir or (app_dir / "migrations")
     sql_files = sorted(mig_dir.glob("*.sql")) if mig_dir.exists() else []
-    safe_migrate_script = REPO_ROOT / "skills" / "vibe-express-shared" / "scripts" / "vibe_safe_migrate.sh"
+    safe_migrate_script = Path(__file__).resolve().parent / "vibe_safe_migrate.sh"
     if sql_files:
         mig_cmds = [[str(safe_migrate_script), str(f)] for f in sql_files]
         for cmd in mig_cmds:

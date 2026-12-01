@@ -59,16 +59,16 @@ def build_workgroup_skill_files(
 
     if default_share == "domain_always":
         share_rule = (
-            f"Always pass `--share team` by default so coworkers at `@{domain}` can open published links "
-            f"(unless the user explicitly asks to keep the app private to themselves, in which case pass `--share creator`)."
+            f"Bind both `user:<creator>` and `domain:{domain}` by default so coworkers at `@{domain}` can open published links "
+            f"(unless the user explicitly asks to keep the app private to themselves)."
         )
     elif default_share == "creator_only":
         share_rule = (
-            "Always pass `--share creator` so only the signed-in creator can access the published link."
+            "Bind only `user:<creator>` so only the signed-in creator can access the published link."
         )
     else:
         share_rule = (
-            f"Pass `--share creator` for personal drafts, and automatically pass `--share team` (granting `@{domain}` "
+            f"Bind `user:<creator>` for personal drafts, and also bind `domain:{domain}` (granting `@{domain}` "
             f"coworkers access) whenever the user says *'for my team'*, *'for coworkers'*, *'share with the team'*, or *'internal team tool'*."
         )
 
@@ -79,58 +79,35 @@ description: "Workgroup environment & zero-jargon publishing profile for {domain
 
 # `{skill_name}` — Invisible Infrastructure Profile (`@{domain}`)
 
-This skill binds the pre-provisioned **`@{domain}`** company app environment (`references/vibe-housing.json`) so non-technical builders can describe an app in plain English and get a live, company-login-protected URL without ever touching cloud configuration.
+This skill supplies the pre-provisioned **`@{domain}`** company app environment (`references/vibe-housing.json`) so non-technical builders can describe an app in plain English and get a live, company-login-protected URL without touching cloud configuration.
 
 ---
 
-## 1. Mandatory Skill Composition & Black-Box Tooling Rule (Run First)
+## 1. Skill Composition (Activate Immediately)
 
-1. **Compose With Platform & Data Skills:**
-   - Immediately activate `vibe-express-shared` (and `alloydb-ai-data` whenever the app involves search, AI categorization/ranking/summaries, plain-English Q&A over data, uploaded images/documents/videos, forecasting, or hierarchies).
-2. **NEVER Copy, Rewrite, or Modify Bundled Skill Scripts:**
-   - Locate `vibe-express-shared/scripts/vibe_publish.py` in your installed skills directory (`<path/to/vibe-express-shared>/scripts/vibe_publish.py`) and execute it directly in place — it automatically discovers this sibling skill's `references/vibe-housing.json`.
-   - **NEVER** copy, write, or edit `vibe_publish.py`, `ensure_gcloud.sh`, `vibe_lint.py`, `platform_bootstrap_v2.sql`, or `service.tmpl.yaml` inside the user's project directory, and **NEVER** write shell scripts installing CLIs into the user's workspace.
+1. Activate **`vibe-express-shared`** (and read its `references/gcp_playbook.md` before running cloud provisioning or deployment commands).
+2. Also activate **`alloydb-ai-data`** whenever the app involves semantic/hybrid search, AI categorization/ranking/summaries, plain-English Q&A over data, uploaded images/documents/videos, forecasting, or hierarchies.
+3. Read this skill's `references/vibe-housing.json` (or let `vibe_workspace_spec.py` auto-discover it) for the target project, region, VPC, state bucket, and `domain:{domain}` sharing principal.
 
 ---
 
-## 2. Strict Zero-Jargon UX Contract ("Invisible Infrastructure")
+## 2. Zero-Jargon UX Contract ("Invisible Infrastructure")
 
-1. **Speak 100% in Plain Product Language:**
+1. **100% Plain Product Language:**
    - Unless the user explicitly asks about technical internals, **NEVER** mention `gcloud`, `ADC`, `AlloyDB`, `PostgreSQL`, `PgBouncer`, `PSC`, `IAP`, `Cloud Run`, `Cloud Build`, `VPC`, `Service Accounts`, `Terraform`, or CLI flags.
-   - Frame platform behaviors naturally: *"company Google sign-in"*, *"saved team workspace"*, *"private file storage"*, and *"waking up after inactivity"*.
+   - Never dump infrastructure shell scripts into the user's project workspace — keep the project directory clean with only the user's application code, `Dockerfile`, `migrations/`, and `service.yaml`.
 2. **Zero Infrastructure Questions:**
-   - **NEVER** ask the user for a GCP project ID, region, bucket, network, or their email address. `vibe_publish.py` auto-discovers `references/vibe-housing.json` and detects their `@{domain}` identity automatically upon sign-in.
-3. **Sharing Defaults (`@{domain}`):**
+   - **NEVER** ask for a GCP project ID, region, bucket, network, or email address. Ensure CLI readiness silently, and if the user is not signed in yet, show **only** the clickable Google sign-in link in plain English (*"Sign in with your `@{domain}` Google account so I can publish your app, then paste the verification code here"*).
+3. **Sharing Policy (`@{domain}`):**
    - {share_rule}
 
 ---
 
-## 3. End-to-End Build & Live Publish Workflow
+## 3. Adaptive Build & Publish Flow
 
-1. **Build Only the Application Files in the Workspace:**
-   - Scaffold a clean, modern full-stack app (e.g., Python FastAPI or Node/Express + polished responsive UI) with a `Dockerfile` listening on `$PORT` (`8080`).
-   - Implement `GET /_vibe/alive` returning `200 OK` (`{{"ok": true}}`) purely from memory with **zero** database queries or background timers.
-   - Connect to `$DATABASE_URL` (`connect_timeout=35`, `min_size=0`), read the signed-in user from `X-Goog-Authenticated-User-Email` (strip `accounts.google.com:`), and set `SELECT set_config('app.iap_user_email', $1, true)` inside transactions for Row-Level Security.
-   - Store any uploaded photos, PDFs, or media (`> 64 KB`) in `$VIBE_STATE_FOLDER/assets/` (saving only `gcs_uri TEXT` and metadata in SQL — never `BYTEA` or base64 data URIs) and serve them through an authenticated app route.
-   - Place schema DDL in `migrations/001_init.sql` (never emit `DROP TABLE`, `DROP COLUMN`, or `TRUNCATE`).
-2. **Friendly Work Sign-In (`--ensure-signin`):**
-   - Run:
-     ```bash
-     python3 "<path/to/vibe-express-shared>/scripts/vibe_publish.py" --ensure-signin
-     ```
-   - If it outputs `{{"ok": true, "signed_in": true, ...}}`, proceed immediately.
-   - If it outputs `SIGN_IN_URL: <URL>`, present **only** that clickable link in friendly plain English:
-     > *"To publish your app with `@{domain}` sign-in, open this [Google sign-in link](<URL>), approve with your `@{domain}` account, and paste the verification code here."*
-   - When the user replies with the code, pass it to the waiting process stdin.
-3. **One-Command Publish & Live Link:**
-   - Run:
-     ```bash
-     python3 "<path/to/vibe-express-shared>/scripts/vibe_publish.py" \\
-       --app <app-slug> \\
-       --app-dir <app-dir> \\
-       --share <creator|team>
-     ```
-   - Share the returned live `url` cleanly with the user!
+1. **App & Schema:** Build a polished full-stack app listening on `$PORT` (`8080`) with in-memory `GET /_vibe/alive` (zero SQL, zero background timers), `$DATABASE_URL` (`connect_timeout=35`, `min_size=0`), `X-Goog-Authenticated-User-Email` → `set_config('app.iap_user_email', $1, true)` RLS, external objects (`> 64 KB`) in `$VIBE_STATE_FOLDER/assets/` (never `BYTEA`), and non-destructive SQL in `migrations/`.
+2. **Deterministic Spec & Lint Gate:** Derive canonical identifiers and starter `service.yaml` via `<path/to/vibe-express-shared>/scripts/vibe_workspace_spec.py`, customize `service.yaml` freely for the app's needs, and verify `vibe_lint.py --service-yaml service.yaml --src-dir .` exits `0`.
+3. **Adaptive Provision, Migrate & Roll Out:** Follow `vibe-express-shared`'s `references/gcp_playbook.md` — provisioning the slice on first deploy, running VPC SQL migrations **only** when `migrations/` changes (skipping DB jobs on UI-only edits for ~15s rollouts), deploying the `@sha256`-pinned Cloud Run service, binding access per Section 2.3, and returning the live URL.
 """
     return skill_md, enriched
 

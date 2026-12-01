@@ -32,6 +32,10 @@ def _load_housing_json(config_path: Path | None) -> dict[str, Any]:
     if env_cfg:
         candidates.append(Path(env_cfg))
     candidates.append(Path.cwd() / "vibe-housing.json")
+    skills_root = Path(__file__).resolve().parent.parent.parent
+    if skills_root.is_dir():
+        candidates.extend(sorted(skills_root.glob("*/references/vibe-housing.json")))
+    candidates.extend(sorted(Path.home().glob(".*/skills/*/references/vibe-housing.json")))
     for p in candidates:
         if p.is_file():
             data = json.loads(p.read_text(encoding="utf-8"))
@@ -98,6 +102,11 @@ def compute_spec(
     runtime_sa_email = f"{runtime_sa_id}@{resolved_project}.iam.gserviceaccount.com"
     db_runtime_role = f"{runtime_sa_id}@{resolved_project}.iam"
 
+    company_domain = str(cfg.get("company_domain", "")).strip()
+    team_principal = str(
+        cfg.get("team_share_principal") or (f"domain:{company_domain}" if company_domain else "")
+    ).strip()
+
     return {
         "PROJECT_ID": resolved_project,
         "STATE_BUCKET": resolved_bucket,
@@ -111,6 +120,8 @@ def compute_spec(
         "DB_RUNTIME_ROLE": db_runtime_role,
         "DB_RUNTIME_ROLE_URLENC": urllib.parse.quote(db_runtime_role, safe=""),
         "VIBE_STATE_FOLDER": f"gs://{resolved_bucket}/tenants/{owner_slug}/{app_slug}/",
+        "COMPANY_DOMAIN": company_domain,
+        "TEAM_SHARE_PRINCIPAL": team_principal,
     }
 
 

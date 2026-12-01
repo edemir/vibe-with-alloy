@@ -203,7 +203,8 @@ spec:
             bundled_cfg = json.loads((out_dir / "references" / "vibe-housing.json").read_text(encoding="utf-8"))
             self.assertIn("name: acme-vibe-workgroup", skill_md)
             self.assertIn("vibe-express-shared", skill_md)
-            self.assertIn("vibe_publish.py", skill_md)
+            self.assertIn("gcp_playbook.md", skill_md)
+            self.assertIn("vibe_workspace_spec.py", skill_md)
             self.assertEqual(bundled_cfg["project_id"], "acme-vibe-factory")
             self.assertEqual(bundled_cfg["team_share_principal"], "domain:acme.example.com")
 
