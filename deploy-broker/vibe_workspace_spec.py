@@ -155,7 +155,7 @@ def main() -> int:
     )
 
     if args.render_service_yaml:
-        tmpl_path = Path(__file__).resolve().parent.parent / "assets" / "service.tmpl.yaml"
+        tmpl_path = Path(__file__).resolve().parent.parent / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
         rendered = string.Template(tmpl_path.read_text(encoding="utf-8")).safe_substitute(spec)
         args.render_service_yaml.write_text(rendered, encoding="utf-8")
 

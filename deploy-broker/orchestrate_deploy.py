@@ -27,7 +27,7 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "mcp-provisioner"))
-sys.path.insert(0, str(REPO_ROOT / "skills" / "vibe-express-shared" / "scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from policy_engine import (  # noqa: E402
     SHARED_PROJECT_ID,

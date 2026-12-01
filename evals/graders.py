@@ -21,7 +21,7 @@ import sys
 from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "skills" / "vibe-express-shared" / "scripts"))
+sys.path.insert(0, str(ROOT / "deploy-broker"))
 
 from vibe_lint import lint_service_manifest, lint_source_tree  # noqa: E402
 

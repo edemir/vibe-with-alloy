@@ -271,7 +271,7 @@ metadata:
         import subprocess
 
         custom_project = "acme-mktg-vibe-host"
-        spec_cli = REPO_ROOT / "skills" / "vibe-express-shared" / "scripts" / "vibe_workspace_spec.py"
+        spec_cli = REPO_ROOT / "deploy-broker" / "vibe_workspace_spec.py"
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = Path(tmp)
             svc_path = app_dir / "service.yaml"

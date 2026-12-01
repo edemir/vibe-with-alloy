@@ -22,9 +22,12 @@
     "formal-verification"
   ],
   "companionPlugins": [
-    "https://github.com/google/skills/plugins/cloud/data-cloud/alloydb",
-    "https://github.com/google/skills/plugins/cloud/data-cloud/db-context-enrichment",
-    "https://github.com/google/skills/plugins/cloud/google-cloud-developer"
+    "https://github.com/google/skills/tree/main/plugins/cloud/google-cloud-developer",
+    "https://github.com/google/skills/tree/main/skills/cloud/alloydb-basics",
+    "https://github.com/google/skills/tree/main/skills/cloud/cloud-run-basics",
+    "https://github.com/google/skills/tree/main/skills/cloud/cloud-build-basics",
+    "https://github.com/google/skills/tree/main/skills/cloud/google-cloud-storage-basics",
+    "https://github.com/google/skills/tree/main/skills/cloud/google-cicd-terraform"
   ],
   "suggestedPrompts": [
     "Build an internal team web app (company login only) to search 50,000 uploaded videos visually and by transcript, flag policy risks, and answer plain-English performance questions.",

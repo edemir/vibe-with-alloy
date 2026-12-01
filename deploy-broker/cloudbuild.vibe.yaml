@@ -44,7 +44,7 @@ steps:
       - "pipefail"
       - "-c"
       - |
-        RESOURCE_ID="$(python3 skills/vibe-express-shared/scripts/vibe_workspace_spec.py \
+        RESOURCE_ID="$(python3 deploy-broker/vibe_workspace_spec.py \
           --email "${_OWNER_EMAIL}" --app "${_APP_SLUG}" --region "${_REGION}" \
           | python3 -c 'import json,sys; print(json.load(sys.stdin)["RESOURCE_ID"])')"
         IMAGE="${_REGION}-docker.pkg.dev/${PROJECT_ID}/vibe-apps/${RESOURCE_ID}:${SHORT_SHA:-latest}"

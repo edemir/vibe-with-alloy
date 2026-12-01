@@ -13,7 +13,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "mcp-provisioner"))
-sys.path.insert(0, str(ROOT / "skills" / "vibe-express-shared" / "scripts"))
+sys.path.insert(0, str(ROOT / "deploy-broker"))
 
 from policy_engine import build_workspace_spec, derive_owner_slug, generate_iam_bindings  # noqa: E402
 from server import VibeProvisionerMCP  # noqa: E402
@@ -173,40 +173,22 @@ spec:
             (tdir / "app.py").write_text("def handler():\n    return {'ok': True}\n", encoding="utf-8")
             self.assertEqual(lint_source_tree(tdir), [])
 
-    def test_generate_workgroup_skill_bundles_housing_and_zero_jargon_rules(self) -> None:
-        import json
-        sys.path.insert(0, str(ROOT / "scripts"))
-        from generate_workgroup_skill import generate_workgroup_skill_dir
-
-        with tempfile.TemporaryDirectory() as tmp:
-            tdir = Path(tmp)
-            housing_in = tdir / "vibe-housing.json"
-            housing_in.write_text(
-                json.dumps({
-                    "project_id": "acme-vibe-factory",
-                    "region": "us-west1",
-                    "state_bucket": "acme-vibe-factory-vibe-state",
-                    "vpc_network": "vibe-shared-vpc",
-                    "vpc_subnet": "vibe-egress-us-west1",
-                    "org_tag_namespace": "acme-vibe-factory",
-                    "workforce_pool_id": "google-workspace",
-                }),
-                encoding="utf-8",
-            )
-            out_dir = generate_workgroup_skill_dir(
-                housing_config_path=housing_in,
-                workgroup_slug="acme",
-                company_domain="acme.example.com",
-                out_dir=tdir / "acme-vibe-workgroup",
-            )
-            skill_md = (out_dir / "SKILL.md").read_text(encoding="utf-8")
-            bundled_cfg = json.loads((out_dir / "references" / "vibe-housing.json").read_text(encoding="utf-8"))
-            self.assertIn("name: acme-vibe-workgroup", skill_md)
-            self.assertIn("vibe-express-shared", skill_md)
-            self.assertIn("gcp_playbook.md", skill_md)
-            self.assertIn("vibe_workspace_spec.py", skill_md)
-            self.assertEqual(bundled_cfg["project_id"], "acme-vibe-factory")
-            self.assertEqual(bundled_cfg["team_share_principal"], "domain:acme.example.com")
+    def test_skills_directory_is_pure_declarative_zero_scripts(self) -> None:
+        skills_dir = ROOT / "skills"
+        script_files = [
+            p for p in skills_dir.rglob("*")
+            if p.is_file() and p.suffix in {".py", ".sh"}
+        ]
+        self.assertEqual(
+            script_files,
+            [],
+            f"Expected 0 .py/.sh scripts inside skills/, found: {script_files}",
+        )
+        admin_skill = (skills_dir / "vibe-admin-bootstrap" / "SKILL.md").read_text(encoding="utf-8")
+        tmpl = (skills_dir / "vibe-admin-bootstrap" / "references" / "workgroup_skill_template.md").read_text(encoding="utf-8")
+        self.assertIn("google-cicd-terraform", admin_skill)
+        self.assertIn("vibe-express-shared", tmpl)
+        self.assertIn("gcp_playbook.md", tmpl)
 
 
 if __name__ == "__main__":
