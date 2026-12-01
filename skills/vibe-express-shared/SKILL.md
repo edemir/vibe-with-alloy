@@ -44,10 +44,17 @@ Apply these universal platform, isolation, liveness, and data-safety invariants 
 ## 4. 4-Layer Zero-Spinner Cold-Wake UX & Pre-Deploy Policy Gate
 1. **Shallow `/_vibe/alive` Probe & Zero Pingers:** Cloud Run `startupProbe` / `livenessProbe` MUST target `/_vibe/alive` returning static HTTP `200 OK` from RAM with **zero SQL**. Never add `setInterval`, `cron`, or background DB pollers.
 2. **`wakeUpSingleflight` + `350ms` Cached Shell:** Coalesce concurrent cold-start requests behind a single in-process `SELECT 1` wake mutex (`connect_timeout=35`), serving cached shell metadata from `${VIBE_STATE_FOLDER}` and streaming wake progress (`/_vibe/wake-status` SSE `waking` → `db_ready`).
-3. **One-Step Manifest Rendering & Mandatory Static Gate:**
-   Fetch `assets/service.tmpl.yaml`, `scripts/vibe_workspace_spec.py`, and `scripts/vibe_lint.py` via `get_skill_resources`. Render the 3-sidecar manifest (`app` → `pgbouncer` `:6432` [`DEFAULT_POOL_SIZE=12`, `MAX_PREPARED_STATEMENTS=200`, `maxScale=10` = `120 <= 135` role cap] → `alloydb-proxy` `:5432` [`--psc --auto-iam-authn`]) and validate before rollout:
+3. **One-Step Manifest Rendering, Mandatory Static Gate & Governed Rollout:**
+   Fetch `assets/service.tmpl.yaml`, `scripts/vibe_workspace_spec.py`, `scripts/vibe_lint.py`, and `scripts/vibe_deploy.sh` via `get_skill_resources`. Render the 3-sidecar manifest (`app` → `pgbouncer` `:6432` [`DEFAULT_POOL_SIZE=12`, `MAX_PREPARED_STATEMENTS=200`, `maxScale=10` = `120 <= 135` role cap] → `alloydb-proxy` `:5432` [`--psc --auto-iam-authn`]), pass `vibe_lint.py`, and deploy via the **Deploy Broker** (never grant builders project-wide `roles/run.admin`, `roles/storage.admin`, or `roles/iam.serviceAccountUser` in `prj-vibe-factory`):
    ```bash
    python3 scripts/vibe_workspace_spec.py --email <owner_email> --app <app_slug> --render-service-yaml service.yaml
    python3 scripts/vibe_lint.py --service-yaml service.yaml --src-dir ./src
+   # Dry-run 6-stage admission, secret scan, Context Set & rollout plan (pass --apply to deploy via Cloud Build broker):
+   bash scripts/vibe_deploy.sh --mode broker --owner-email <owner_email> --app <app_slug> --app-dir . --service-yaml service.yaml
    ```
-   Deployment is blocked unless `vibe_lint.py` exits `0`.
+   Deployment is blocked unless `vibe_lint.py` and Stage 1–2 admission checks exit `0`. In single-owner personal sandboxes (outside `prj-vibe-factory`), pass `--mode direct` to execute with personal `gcloud` / `cloud-run-basics` credentials.
+
+4. **Safe Composition With Official `google/skills` Plugins:**
+   - Use `alloydb-plugin` (MCP Toolbox) during Devbox iteration strictly over `127.0.0.1:5432` (`vibe_builder_<owner>` non-superuser role).
+   - Use `db-context-enrichment` to generate and hill-climb `context_set.json` for `QueryData`.
+   - Delegate live Cloud Build / `gcloud run services replace` (`cloud-run-basics`) to `sa-vibe-deployer` via `deploy-broker/cloudbuild.vibe.yaml`.

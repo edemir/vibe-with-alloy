@@ -1,6 +1,20 @@
 # Vibe With Alloy
 
-Reference architecture, composable Antigravity Enterprise skills, brokered shared-project control plane, machine-checked **Z3 SMT formal security proofs**, and **Trigger / Planning / LTL Trajectory evaluations** for deploying internal "vibe-coded" apps onto **Cloud Run (`--iap`) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders**.
+Installable Antigravity Enterprise plugin, composable domain-neutral skills, brokered shared-project control plane, **6-stage Deploy Broker**, one-time host **Terraform**, machine-checked **Z3 SMT formal security proofs**, and **Trigger / Planning / LTL Trajectory evaluations** for deploying internal "vibe-coded" apps onto **Cloud Run (`--iap`) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders**.
+
+---
+
+## Install as an Antigravity Plugin (With Official `google/skills`)
+
+```bash
+# Official Google Cloud execution & Context Engineering plugins
+agy plugin install https://github.com/google/skills/plugins/cloud/data-cloud/alloydb
+agy plugin install https://github.com/google/skills/plugins/cloud/data-cloud/db-context-enrichment
+agy plugin install https://github.com/google/skills/plugins/cloud/google-cloud-developer
+
+# Enterprise Shared-Project Guardrail & Vibe-Coding Layer
+agy plugin install https://github.com/edemir/vibe-with-alloy
+```
 
 ---
 
@@ -8,24 +22,38 @@ Reference architecture, composable Antigravity Enterprise skills, brokered share
 
 ```text
 .
-├── mcp-provisioner/                 # Shared-project (`prj-vibe-factory`) brokered control plane
+├── plugin.json                      # Antigravity plugin manifest (agent-plugins.org v1.0.0 schema)
+├── mcp_config.json                  # Brokered `vibe-provisioner` MCP server config
+├── com.google.antigravity/          # Antigravity client MCP auth config (`google_credentials`)
+├── rules/
+│   └── vibe-orchestration-routing.md # Safe composition rules with `google/skills` plugins
+├── infra/terraform/                 # One-time host setup for `prj-vibe-factory`
+│   ├── main.tf                      # Shared VPC, East-West deny firewall, HNS GCS, pre-warmed AI IAM, Broker SAs
+│   ├── variables.tf
+│   └── outputs.tf
+├── mcp-provisioner/                 # Shared-project brokered control plane
 │   ├── policy_engine.py             # Collision-free naming (`vibe--<owner>--<app>`) & dual-key ABAC CEL
-│   ├── server.py                    # OIDC-verified `vibe-provisioner` MCP server
+│   ├── server.py                    # OIDC-verified MCP (`vibe_create_workspace`, `vibe_deploy_revision`, break-glass)
 │   └── sql/
 │       └── platform_bootstrap_v2.sql # Superuser Ring-1 V2 Postgres 18 Blast Shield
+├── deploy-broker/                   # Governed 6-stage rollout pipeline (`sa-vibe-deployer` ONLY)
+│   ├── orchestrate_deploy.py        # Admission (T1/T2) -> lint/secret scan -> migrate -> Context Set -> `@sha256` rollout
+│   ├── cloudbuild.vibe.yaml         # Cloud Build pipeline running under `sa-vibe-deployer`
+│   └── test_orchestrate_deploy.py
 ├── skills/                          # Two composable, domain-neutral Antigravity skills
-│   ├── alloydb-ai-data/           # Capability skill (ScaNN, BM25, RUM, Context Sets, ai.if, TimesFM, Iceberg, GCS state)
+│   ├── alloydb-ai-data/             # Capability skill (ScaNN, BM25, RUM, Context Sets, ai.if, TimesFM, Iceberg, GCS state)
 │   │   ├── SKILL.md
 │   │   └── references/
 │   │       ├── sql_recipes.sql
 │   │       └── context_set_example.json
-│   └── vibe-express-shared/         # Platform skill (Cloud Run 3-sidecar IAP, cold-wake UX, GCS pointers, policy gate)
+│   └── vibe-express-shared/         # Platform skill (Cloud Run 3-sidecar IAP, cold-wake UX, GCS pointers, deploy broker)
 │       ├── SKILL.md
 │       ├── assets/service.tmpl.yaml
 │       └── scripts/
 │           ├── vibe_workspace_spec.py
 │           ├── vibe_lint.py
-│           └── vibe_safe_migrate.sh
+│           ├── vibe_safe_migrate.sh
+│           └── vibe_deploy.sh
 ├── formal-proofs/                   # Machine-checked Z3 SMT verification & policy unit tests
 │   ├── verify_vibe_security.py      # 6 Theorems (T1-T6): Non-Vacuity SAT -> V1 Exploits SAT -> V2 UNSAT
 │   └── test_policy_and_linter.py
@@ -36,10 +64,6 @@ Reference architecture, composable Antigravity Enterprise skills, brokered share
 │   ├── test_evals_suite.py
 │   └── results/                     # Saved live A/B subagent scorecard JSONs
 └── docs/                            # Deep-dive design, proof, eval, and meta-learning writeups
-    ├── antigravity_enterprise_vibe_workflow.md
-    ├── shared_project_formal_verification.md
-    ├── skill_evals_report.md
-    └── meta_learnings.md
 ```
 
 ---
@@ -50,10 +74,13 @@ Reference architecture, composable Antigravity Enterprise skills, brokered share
 # 1. Run policy engine, SQL recipe, and static linter tests
 python3 formal-proofs/test_policy_and_linter.py
 
-# 2. Run eval grader calibration tests (25-case dataset + LTL ordering invariants)
+# 2. Run Deploy Broker cross-tenant admission, secret-scan, and rollout tests
+python3 deploy-broker/test_orchestrate_deploy.py
+
+# 3. Run eval grader calibration tests (25-case dataset + LTL ordering invariants)
 python3 evals/test_evals_suite.py
 
-# 3. Run machine-checked Z3 SMT formal security proofs (requires python3-z3 / z3-solver)
+# 4. Run machine-checked Z3 SMT formal security proofs (requires python3-z3 / z3-solver)
 python3 formal-proofs/verify_vibe_security.py
 ```
 
@@ -61,6 +88,6 @@ python3 formal-proofs/verify_vibe_security.py
 
 ## Key Highlights
 
-- **Shared-Project Isolation Proven in Z3 (`6/6 UNSAT`):** Automatically synthesized **9 concrete V1 vulnerabilities** (CEL prefix collision, confused-deputy `actAs`, 4 Postgres `ON sql_drop` bypasses, connection-storm overflow, and an infinite self-waking `max(backends)` backup loop) and formally proved the V2 architecture eliminates all of them.
-- **Composable, Domain-Neutral Skills:** Separates *what the app computes* (`alloydb-ai-data`) from *where/how it ships* (`vibe-express-shared`), enforcing a `<2,000`-row Cardinality Gate, AlloyDB `QueryData` Context Sets, and thin-DB / external-GCS object pointers.
-- **Empirical A/B Skill Evals:** `100%` Trigger Exact-Match (`F1 = 1.00`, `0%` hijack rate), `100%` Planning compliance (vs. `30%` unskilled baseline), and `50%` fewer compositional build steps (`30 -> 15`) after bundling `vibe_workspace_spec.py`.
+- **Shared-Project Isolation Proven in Z3 (`6/6 UNSAT`):** Synthesized **9 concrete V1 vulnerabilities** (CEL prefix collision, confused-deputy `actAs`, 4 Postgres `ON sql_drop` bypasses, connection-storm overflow, and an infinite self-waking `max(backends)` backup loop) and formally proved V2 eliminates all of them.
+- **Safe Composition With `google/skills`:** Reuses `alloydb-plugin` and `db-context-enrichment` in the builder Devbox (zero admin IAM) while delegating privileged Cloud Build / `gcloud run services replace` rollouts strictly to `sa-vibe-deployer` via `deploy-broker/cloudbuild.vibe.yaml`.
+- **Empirical A/B Skill Evals:** `100%` Trigger Exact-Match (`F1 = 1.00`, `0%` hijack rate), `100%` Planning compliance (vs. `30%` unskilled baseline), and `50%` fewer compositional build steps (`30 -> 15`).

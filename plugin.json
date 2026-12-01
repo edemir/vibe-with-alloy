@@ -1,0 +1,34 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "vibe-with-alloy",
+  "displayName": "Vibe With Alloy (Enterprise Shared-Project Factory)",
+  "version": "1.0.0",
+  "description": "Formally verified skills, brokered shared-project provisioning MCP, static security/FinOps gates, and deployment orchestration for internal web apps on Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders.",
+  "author": {
+    "name": "edemir",
+    "url": "https://github.com/edemir/vibe-with-alloy"
+  },
+  "homepage": "https://github.com/edemir/vibe-with-alloy",
+  "repository": "https://github.com/edemir/vibe-with-alloy",
+  "license": "Apache-2.0",
+  "keywords": [
+    "alloydb",
+    "alloydb-express",
+    "cloud-run",
+    "google-cloud",
+    "postgresql",
+    "querydata",
+    "context-sets",
+    "formal-verification"
+  ],
+  "companionPlugins": [
+    "https://github.com/google/skills/plugins/cloud/data-cloud/alloydb",
+    "https://github.com/google/skills/plugins/cloud/data-cloud/db-context-enrichment",
+    "https://github.com/google/skills/plugins/cloud/google-cloud-developer"
+  ],
+  "suggestedPrompts": [
+    "Build an internal team web app (company login only) to search 50,000 uploaded videos visually and by transcript, flag policy risks, and answer plain-English performance questions.",
+    "Create a simple internal equipment-request and manager-approval portal for our 40-person ops team with zero overnight compute cost.",
+    "Design a QueryData Context Set and cardinality-appropriate PostgreSQL 18 indexes for natural-language analytics over our operational and text history."
+  ]
+}

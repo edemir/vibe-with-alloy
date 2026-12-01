@@ -22,6 +22,9 @@ jobs:
       - name: Run Policy Engine & Static Linter Tests
         run: python3 formal-proofs/test_policy_and_linter.py
 
+      - name: Run Deploy Broker Admission & Security Tests
+        run: python3 deploy-broker/test_orchestrate_deploy.py
+
       - name: Run Skill Eval Grader Calibration Suite
         run: python3 evals/test_evals_suite.py
 

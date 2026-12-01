@@ -1,0 +1,79 @@
+# ============================================================================
+# Shared-Project Governed Deploy Broker (`cloudbuild.vibe.yaml`)
+# Runs strictly under `sa-vibe-deployer@prj-vibe-factory.iam.gserviceaccount.com`
+# so builders NEVER hold `roles/run.admin`, `roles/storage.admin`, or
+# project-wide `roles/iam.serviceAccountUser` (preserves Z3 Theorems T1-T6).
+# ============================================================================
+serviceAccount: "projects/${PROJECT_ID}/serviceAccounts/sa-vibe-deployer@${PROJECT_ID}.iam.gserviceaccount.com"
+
+substitutions:
+  _OWNER_EMAIL: ""          # Injected by trusted OIDC / IAP trigger — NEVER user-editable
+  _WORKFORCE_SUB: "oidc"
+  _APP_SLUG: ""
+  _REGION: "us-west1"
+  _APP_DIR: "."
+  _SERVICE_YAML: "service.yaml"
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+  defaultLogsBucketBehavior: REGIONAL_USER_OWNED_BUCKET
+
+steps:
+  # Stage 1 & 2: Tenant Admission (T1/T2), Static Policy Gate (`vibe_lint.py`),
+  # Secret Scan, & Context Set Schema Validation (fail fast before any GCP write)
+  - id: "admit-and-lint"
+    name: "python:3.12-slim"
+    entrypoint: "python3"
+    args:
+      - "deploy-broker/orchestrate_deploy.py"
+      - "--mode=broker"
+      - "--owner-email=${_OWNER_EMAIL}"
+      - "--workforce-sub=${_WORKFORCE_SUB}"
+      - "--app=${_APP_SLUG}"
+      - "--app-dir=${_APP_DIR}"
+      - "--service-yaml=${_SERVICE_YAML}"
+      - "--region=${_REGION}"
+      - "--project-id=${PROJECT_ID}"
+
+  # Stage 3: Build Immutable Container Image into Artifact Registry (`vibe-apps`)
+  - id: "build-image"
+    name: "gcr.io/cloud-builders/docker"
+    entrypoint: "bash"
+    args:
+      - "-euo"
+      - "pipefail"
+      - "-c"
+      - |
+        RESOURCE_ID="$(python3 skills/vibe-express-shared/scripts/vibe_workspace_spec.py \
+          --email "${_OWNER_EMAIL}" --app "${_APP_SLUG}" --region "${_REGION}" \
+          | python3 -c 'import json,sys; print(json.load(sys.stdin)["RESOURCE_ID"])')"
+        IMAGE="${_REGION}-docker.pkg.dev/${PROJECT_ID}/vibe-apps/${RESOURCE_ID}:${SHORT_SHA:-latest}"
+        docker build -t "${IMAGE}" "${_APP_DIR}"
+        docker push "${IMAGE}"
+        DIGEST="$(docker inspect --format='{{index .RepoDigests 0}}' "${IMAGE}")"
+        echo "${DIGEST}" > /workspace/.vibe_pinned_image
+
+  # Stage 4-6: Ring-2 Safe Migrations, QueryData Context Upload, `@sha256` Pin &
+  # `gcloud run services replace` (Zero Static Secrets, IAP & PgBouncer Enforced)
+  - id: "migrate-and-deploy"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    env:
+      - "CLOUDSDK_METRICS_REQUEST_ATTRIBUTION=agent-skills/1.0 (plugin:vibe-with-alloy)"
+    args:
+      - "-euo"
+      - "pipefail"
+      - "-c"
+      - |
+        PINNED_IMAGE="$(cat /workspace/.vibe_pinned_image)"
+        python3 deploy-broker/orchestrate_deploy.py \
+          --mode=broker \
+          --apply \
+          --owner-email="${_OWNER_EMAIL}" \
+          --workforce-sub="${_WORKFORCE_SUB}" \
+          --app="${_APP_SLUG}" \
+          --app-dir="${_APP_DIR}" \
+          --service-yaml="${_SERVICE_YAML}" \
+          --region="${_REGION}" \
+          --project-id="${PROJECT_ID}" \
+          --image-digest="${PINNED_IMAGE}"
