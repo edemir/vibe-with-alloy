@@ -190,8 +190,8 @@ spec:
 
         self.assertEqual(b_manifest["name"], "vibe-builder")
         self.assertEqual(s_manifest["name"], "vibe-server")
-        self.assertEqual(b_manifest["companionPlugins"], ["google-cloud-developer"])
-        self.assertEqual(s_manifest["companionPlugins"], ["google-cloud-developer"])
+        self.assertEqual(b_manifest["extensions"]["antigravity"]["companionPlugins"], ["google-cloud-developer"])
+        self.assertEqual(s_manifest["extensions"]["antigravity"]["companionPlugins"], ["google-cloud-developer"])
         self.assertEqual([p["name"] for p in mkt_agents["plugins"]], ["vibe-builder", "vibe-server"])
         self.assertEqual([p["source"] for p in mkt_claude["plugins"]], ["./vibe-builder", "./vibe-server"])
 

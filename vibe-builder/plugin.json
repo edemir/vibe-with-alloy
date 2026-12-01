@@ -1,9 +1,9 @@
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "vibe-builder",
-  "displayName": "Vibe Builder (End-User AlloyDB Express + Cloud Run Skills)",
+  "displayName": "Vibe Builder",
   "version": "1.0.0",
-  "description": "Pure declarative end-user skills (`alloydb-ai-data`, `vibe-express-shared`) for building and publishing company-login-protected internal web apps onto Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders.",
+  "description": "Declarative skills (`alloydb-ai-data`, `vibe-express-shared`) for building internal apps on Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18).",
   "author": {
     "name": "edemir",
     "url": "https://github.com/edemir/vibe-with-alloy"
@@ -20,12 +20,16 @@
     "querydata",
     "vibe-coding"
   ],
-  "companionPlugins": [
-    "google-cloud-developer"
-  ],
   "suggestedPrompts": [
-    "Build a studio gear checkout tracker for my team where coworkers can upload equipment photos, search gear by what a shoot needs, and publish a live link for my coworkers.",
+    "Build a studio gear checkout tracker where coworkers upload equipment photos, search gear by what a shoot needs, and publish a live link for our team.",
     "Create an internal campaign asset approval board with company login and zero overnight idle cost.",
     "Design a QueryData Context Set and cardinality-appropriate PostgreSQL 18 indexes for natural-language analytics over our operational history."
-  ]
+  ],
+  "extensions": {
+    "antigravity": {
+      "companionPlugins": [
+        "google-cloud-developer"
+      ]
+    }
+  }
 }

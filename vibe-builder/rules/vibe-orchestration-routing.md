@@ -1,3 +1,8 @@
+---
+trigger: model_decision
+description: Coordinate vibe-builder skills (vibe-express-shared, alloydb-ai-data, *-vibe-workgroup) with official google-cloud-developer skills when building or publishing internal apps on Cloud Run and AlloyDB Express.
+---
+
 # Vibe Builder Skill & Companion Routing Rules
 
 This routing map coordinates `vibe-builder` skills with official [`google/skills`](https://github.com/google/skills) inside a shared GCP Housing Project.
