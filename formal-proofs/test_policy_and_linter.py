@@ -161,6 +161,53 @@ spec:
             self.assertIn("BM25_SIGN_BUG", violations)
             self.assertIn("ICEBERG_COLUMNAR_TRAP", violations)
 
+    def test_vibe_lint_skips_vibe_kit_and_bootstrap_sql(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            kit_assets = tdir / ".vibe_kit" / "assets"
+            kit_assets.mkdir(parents=True)
+            (kit_assets / "platform_bootstrap_v2.sql").write_text(
+                (ROOT / "skills" / "vibe-express-shared" / "assets" / "platform_bootstrap_v2.sql").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (tdir / "app.py").write_text("def handler():\n    return {'ok': True}\n", encoding="utf-8")
+            self.assertEqual(lint_source_tree(tdir), [])
+
+    def test_generate_workgroup_skill_bundles_housing_and_zero_jargon_rules(self) -> None:
+        import json
+        sys.path.insert(0, str(ROOT / "scripts"))
+        from generate_workgroup_skill import generate_workgroup_skill_dir
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            housing_in = tdir / "vibe-housing.json"
+            housing_in.write_text(
+                json.dumps({
+                    "project_id": "acme-vibe-factory",
+                    "region": "us-west1",
+                    "state_bucket": "acme-vibe-factory-vibe-state",
+                    "vpc_network": "vibe-shared-vpc",
+                    "vpc_subnet": "vibe-egress-us-west1",
+                    "org_tag_namespace": "acme-vibe-factory",
+                    "workforce_pool_id": "google-workspace",
+                }),
+                encoding="utf-8",
+            )
+            out_dir = generate_workgroup_skill_dir(
+                housing_config_path=housing_in,
+                workgroup_slug="acme",
+                company_domain="acme.example.com",
+                out_dir=tdir / "acme-vibe-workgroup",
+            )
+            skill_md = (out_dir / "SKILL.md").read_text(encoding="utf-8")
+            bundled_cfg = json.loads((out_dir / "references" / "vibe-housing.json").read_text(encoding="utf-8"))
+            self.assertIn("name: acme-vibe-workgroup", skill_md)
+            self.assertIn("vibe-express-shared", skill_md)
+            self.assertIn("vibe_publish.py", skill_md)
+            self.assertEqual(bundled_cfg["project_id"], "acme-vibe-factory")
+            self.assertEqual(bundled_cfg["team_share_principal"], "domain:acme.example.com")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+

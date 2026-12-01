@@ -357,6 +357,12 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
     return errors
 
 
+SKIP_SOURCE_DIRS = {
+    ".git", "node_modules", ".venv", "venv", "__pycache__",
+    ".next", "dist", "build", ".vibe_kit",
+}
+
+
 def lint_source_tree(src_dir: Path) -> list[str]:
     """Scans source & SQL migrations for pingers and destructive DDL."""
     errors: list[str] = []
@@ -364,7 +370,12 @@ def lint_source_tree(src_dir: Path) -> list[str]:
         return errors
 
     for path in sorted(src_dir.rglob("*")):
-        if not path.is_file() or path.name == "vibe_lint.py" or path.suffix not in {".py", ".ts", ".tsx", ".js", ".sql"}:
+        if not path.is_file():
+            continue
+        rel_parts = set(path.relative_to(src_dir).parts)
+        if rel_parts & SKIP_SOURCE_DIRS:
+            continue
+        if path.name in {"vibe_lint.py", "platform_bootstrap_v2.sql"} or path.suffix not in {".py", ".ts", ".tsx", ".js", ".sql"}:
             continue
         content = path.read_text(encoding="utf-8", errors="ignore")
         if path.suffix == ".sql":

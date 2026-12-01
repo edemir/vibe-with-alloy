@@ -18,6 +18,26 @@ agy plugin install https://github.com/edemir/vibe-with-alloy
 
 ---
 
+## One-Time Platform Admin Bootstrap & Zero-Jargon Workgroup Skill
+
+Platform Admins provision one shared **GCP Housing Project** with Terraform, export `vibe-housing.json`, and generate a self-contained `<org>-vibe-workgroup` skill for employees — so non-technical vibe-coders can open an empty Antigravity chat, describe an internal tool in plain English, sign in with their company Google account, and get a live `--iap` URL without ever touching `gcloud`, project IDs, or database configs:
+
+```bash
+# 1. Provision the shared Housing Project (`us-west1` recommended for AlloyDB Express)
+terraform -chdir=infra/terraform init
+terraform -chdir=infra/terraform apply -var="project_id=acme-vibe-factory" -var="region=us-west1"
+terraform -chdir=infra/terraform output -raw housing_config_json > vibe-housing.json
+
+# 2. Generate a turnkey, org-specific workgroup skill (`acme-vibe-workgroup`) for employees
+python3 scripts/generate_workgroup_skill.py \
+  --housing-config vibe-housing.json \
+  --workgroup-slug acme \
+  --company-domain acme.example.com \
+  --out-dir "$HOME/acme-vibe-workgroup"
+```
+
+---
+
 ## Repository Structure
 
 ```text
