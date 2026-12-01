@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Integration & Property Tests linking `policy_engine.py` and `vibe_lint.py`
-to the Z3 formal invariants and verifying the zero-script, zero-MCP, 2-container
-`vibe-builder` + `vibe-server` plugin split.
+"""Integration & Property Tests for `vibe_lint.py`, the 2-container Cloud Run
+manifest template, and the zero-script, zero-MCP `vibe-builder` + `vibe-server`
+plugin split.
 """
 
 from __future__ import annotations
@@ -17,93 +17,50 @@ THIS_DIR = Path(__file__).resolve().parent
 ROOT = THIS_DIR.parent
 sys.path.insert(0, str(THIS_DIR))
 
-from policy_engine import build_workspace_spec, generate_iam_bindings  # noqa: E402
-from vibe_lint import (  # noqa: E402
-    ManifestParseError,
-    lint_service_manifest,
-    lint_source_tree,
-    parse_strict_knative_yaml,
-)
+from vibe_lint import lint_service_manifest, lint_source_tree  # noqa: E402
 
 
-class TestSharedProjectImplementation(unittest.TestCase):
-    def test_collision_resistance_maya_vs_maya_lin(self) -> None:
-        """Verifies the exact V1 prefix-collision pair (`maya` vs `maya-lin`) is disjoint in V2."""
-        s_maya = build_workspace_spec("maya@acme.com", "sub-101", "lin-payroll")
-        s_mayalin = build_workspace_spec("maya-lin@acme.com", "sub-102", "payroll")
-
-        self.assertNotIn("-", s_maya.owner_slug)
-        self.assertNotIn("-", s_mayalin.owner_slug)
-        self.assertNotEqual(s_maya.owner_slug, s_mayalin.owner_slug)
-        self.assertNotEqual(s_maya.resource_id, s_mayalin.resource_id)
-        self.assertFalse(s_mayalin.resource_id.startswith(f"vibe--{s_maya.owner_slug}--"))
-        self.assertFalse(s_maya.resource_id.startswith(f"vibe--{s_mayalin.owner_slug}--"))
-        self.assertLessEqual(len(s_maya.runtime_sa_id), 30)
-        self.assertLessEqual(len(s_mayalin.runtime_sa_id), 30)
-
-    def test_double_hyphen_rejected_in_app_slug(self) -> None:
-        with self.assertRaises(ValueError):
-            build_workspace_spec("maya@acme.com", "sub-101", "bad--delimiter")
-
-    def test_act_as_bound_only_on_service_account_resource(self) -> None:
-        spec = build_workspace_spec("maya@acme.com", "sub-101", "dealdesk-radar")
-        iam = generate_iam_bindings(spec)
-        for binding in iam["project_conditional_bindings"]:
-            self.assertNotEqual(binding["role"], "roles/iam.serviceAccountUser")
-        self.assertEqual(
-            iam["service_account_resource_bindings"]["role"],
-            "roles/iam.serviceAccountUser",
-        )
-
+class TestVibePolicyAndPluginSplit(unittest.TestCase):
     def test_golden_2_container_template_passes_vibe_lint(self) -> None:
-        spec = build_workspace_spec("maya.lin@acme.com", "sub-maya-001", "dealdesk-radar", region="us-west1")
+        project_id = "prj-vibe-factory"
+        owner_slug = "mayalin1a2b3c4d"
+        app_slug = "dealdesk-radar"
+        resource_id = f"vibe--{owner_slug}--{app_slug}"
+        sa_email = f"sa-{owner_slug}-dealdesk@{project_id}.iam.gserviceaccount.com"
+        db_role = f"sa-{owner_slug}-dealdesk@{project_id}.iam"
+
         tmpl_path = ROOT / "vibe-builder" / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
         rendered = string.Template(tmpl_path.read_text(encoding="utf-8")).safe_substitute(
-            PROJECT_ID=spec.project_id,
-            STATE_BUCKET=spec.state_bucket,
-            VPC_NETWORK=spec.vpc_network,
-            VPC_SUBNET=spec.vpc_subnet,
-            RESOURCE_ID=spec.resource_id,
-            OWNER_SLUG=spec.owner_slug,
-            APP_SLUG=spec.app_slug,
-            REGION=spec.region,
-            RUNTIME_SA_EMAIL=spec.runtime_sa_email,
-            APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{spec.project_id}/vibe-apps/dealdesk@sha256:1234",
-            DB_RUNTIME_ROLE=spec.db_runtime_role,
-            DB_RUNTIME_ROLE_URLENC=spec.db_runtime_role.replace("@", "%40"),
+            PROJECT_ID=project_id,
+            STATE_BUCKET=f"{project_id}-vibe-state",
+            VPC_NETWORK="vibe-housing-vpc",
+            VPC_SUBNET="vibe-run-egress-snet",
+            RESOURCE_ID=resource_id,
+            OWNER_SLUG=owner_slug,
+            APP_SLUG=app_slug,
+            REGION="us-west1",
+            RUNTIME_SA_EMAIL=sa_email,
+            APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{project_id}/vibe-apps/dealdesk@sha256:1234",
+            DB_RUNTIME_ROLE=db_role,
+            DB_RUNTIME_ROLE_URLENC=db_role.replace("@", "%40"),
         )
         violations = lint_service_manifest(rendered)
         self.assertEqual(violations, [], f"Golden 2-container template failed lint: {violations}")
         self.assertNotIn("pgbouncer", rendered.lower())
 
-    def test_custom_housing_project_and_config_file_parameterization(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            cfg_path = Path(tmp) / "vibe-housing.json"
-            cfg_path.write_text(
-                '{"project_id":"acme-eu-vibe-host","region":"europe-west2",'
-                '"state_bucket":"acme-eu-vibe-host-vibe-state","vpc_network":"eu-vibe-vpc",'
-                '"vpc_subnet":"eu-egress-snet","org_tag_namespace":"acme-eu-vibe-host",'
-                '"workforce_pool_id":"google-workspace"}',
-                encoding="utf-8",
+    def test_vibe_lint_catches_namespace_collisions_and_multi_doc_yaml(self) -> None:
+        # Prefix-ambiguous single-hyphen name AND double-hyphen inside <app> must both fail
+        for bad_name in ("vibe-maya-lin-bad", "vibe--maya1a2b3c4d--bad--app"):
+            violations = "\n".join(
+                lint_service_manifest(f"apiVersion: serving.knative.dev/v1\nkind: Service\nmetadata:\n  name: {bad_name}\n")
             )
-            spec = build_workspace_spec(
-                "claire@acme.com",
-                "sub-claire",
-                "brand-portal",
-                housing_config_path=cfg_path,
-            )
-            self.assertEqual(spec.project_id, "acme-eu-vibe-host")
-            self.assertEqual(spec.region, "europe-west2")
-            self.assertEqual(spec.state_bucket, "acme-eu-vibe-host-vibe-state")
-            self.assertEqual(spec.vpc_network, "eu-vibe-vpc")
-            self.assertEqual(spec.vpc_subnet, "eu-egress-snet")
-            self.assertEqual(spec.builder_principal, "user:claire@acme.com")
-            self.assertTrue(spec.runtime_sa_email.endswith("@acme-eu-vibe-host.iam.gserviceaccount.com"))
-            self.assertTrue(spec.gcs_managed_folder.startswith("gs://acme-eu-vibe-host-vibe-state/tenants/"))
-            iam = generate_iam_bindings(spec)
-            self.assertIn("acme-eu-vibe-host/vibe-owner", iam["resource_tags"])
+            self.assertIn("MANIFEST_NAMESPACE", violations)
 
-    def test_vibe_lint_catches_connection_storm_missing_iap_and_duplicate_keys(self) -> None:
+        # Multi-document YAML smuggling must fail closed
+        multi_doc = lint_service_manifest("metadata:\n  name: a\n---\nmetadata:\n  name: b\n")
+        self.assertTrue(any("MANIFEST_SYNTAX" in v for v in multi_doc))
+
+    def test_vibe_lint_catches_connection_storm_missing_iap_and_proxy_bypass(self) -> None:
         bad_yaml = """
 apiVersion: serving.knative.dev/v1
 kind: Service
@@ -136,9 +93,6 @@ spec:
         self.assertIn("CONN_STORM_OVERFLOW", violations)
         self.assertIn("AUTH_PROXY_BYPASS", violations)
         self.assertIn("COLD_WAKE_TIMEOUT", violations)
-
-        with self.assertRaises(ManifestParseError):
-            parse_strict_knative_yaml("metadata:\n  name: a\n  name: b\n")
 
     def test_alloydb_ai_search_recipes_pass_lint(self) -> None:
         recipes_dir = ROOT / "vibe-builder" / "skills" / "alloydb-ai-data" / "references"

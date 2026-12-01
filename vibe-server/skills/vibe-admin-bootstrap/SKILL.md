@@ -13,8 +13,7 @@ Guide a Platform Admin from a fresh Google Cloud project to a ready-to-share, ze
 
 1. **Select an AlloyDB Express Region:** AlloyDB Express (`POSTGRES_18`) currently supports `us-west1`, `europe-west2`, `asia-east1`, `asia-east2`, `asia-northeast1`, `asia-southeast1`, and `australia-southeast1` (choosing an unsupported region like `us-central1` fails tenant creation in Preview).
 2. **Apply `infra/terraform/`:** Defer standard Terraform state, provider, and IAM workflows to `google-cicd-terraform` and `iam-helper-for-policy-management`:
-   - `infra/terraform/main.tf` enables required APIs, enforces project-level org policies (`iam.disableServiceAccountKeyCreation`, `compute.vmExternalIpAccess`), provisions `vibe-shared-vpc` + east-west `DENY` firewall + PSC Service Connection Policy (`vibe-alloydb-psc-<region>`), HNS GCS bucket (`<project_id>-vibe-state`), `vibe-apps` Artifact Registry, project-scoped `vibe-owner`/`vibe-app` tags, Housing service accounts (`sa-vibe-provisioner`, `sa-vibe-deployer`, `sa-vibe-day2-ops`), and pre-warms AlloyDB + Cloud Run IAP Service Agents.
-   - Only set `enable_iam_deny_policy = true` if the caller holds Organization-level `roles/iam.denyAdmin`; project-scoped admins leave the default `false`.
+   - `infra/terraform/main.tf` takes `project_id` (and optional `region`), enables required APIs, enforces project-level org policies (`iam.disableServiceAccountKeyCreation`, `compute.vmExternalIpAccess`), provisions `vibe-shared-vpc` + east-west `DENY` firewall + PSC Service Connection Policy (`vibe-alloydb-psc-<region>`), HNS GCS bucket (`<project_id>-vibe-state`), `vibe-apps` Artifact Registry, Housing service accounts (`sa-vibe-provisioner`, `sa-vibe-deployer`), and pre-warms AlloyDB + Cloud Run IAP Service Agents.
 
 ---
 

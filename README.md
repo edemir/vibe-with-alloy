@@ -53,8 +53,7 @@ Bootstrap our shared Vibe Housing Project in `acme-vibe-factory` (`us-west1`) an
 │   │   └── vibe-admin-bootstrap/    # Guides Housing Terraform + `<org>-vibe-workgroup` authoring
 │   └── infra/terraform/             # Shared VPC, east-west deny, PSC, HNS GCS, scoped IAM
 ├── formal-proofs/                   # Z3 SMT formal security proofs & static policy tests
-├── evals/                           # 25-case Trigger, Planning, and LTL Trajectory evaluation suite
-└── docs/                            # Deep-dive design, proof, eval, and meta-learning writeups
+└── evals/                           # 25-case Trigger, Planning, and LTL Trajectory evaluation suite
 ```
 
 ---

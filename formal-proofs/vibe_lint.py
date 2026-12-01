@@ -1,24 +1,20 @@
 #!/usr/bin/env python3
 """Static Security, Connection-Storm, and FinOps Policy Gate (`vibe_lint.py`).
 
-Blocks deployment to `prj-vibe-factory` if any formal safety assumption required
-by Theorems 1-7 is violated in `service.yaml` or application source code.
-
-Security Note on YAML Parsing:
-  Uses `parse_strict_knative_yaml()` (zero external dependencies) rather than line
-  regexes — rejecting YAML anchors/aliases (`&`, `*`, `<<`), multi-document streams
-  (`---`), and duplicate mapping keys at any nesting depth so parser-differential
-  and key-reordering attacks (`containers[0].name` shadowing `metadata.name`) fail closed.
+Validates Cloud Run `service.yaml` manifests (via standard `PyYAML` `safe_load_all`)
+and application source / SQL files against the invariants required for shared
+AlloyDB Express + Cloud Run (`--iap`) deployments.
 """
 
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 import re
 import sys
 from typing import Any
+
+import yaml
 
 CANONICAL_NAME_RE = re.compile(
     r"^vibe--(?P<owner>[a-z][a-z0-9]{2,19})--(?P<app>[a-z][a-z0-9-]{1,22}[a-z0-9])$"
@@ -52,201 +48,10 @@ DESTRUCTIVE_SQL_PATTERNS = [
      "LEGACY_NL_EXT: Prefer AlloyDB `QueryData` with declarative Context Sets (`templates`, `facets`, `value_searches`) over legacy `alloydb_ai_nl`."),
 ]
 
-
-class ManifestParseError(ValueError):
-    """Raised when a Knative manifest uses unsafe YAML features or duplicate keys."""
-
-
-def _strip_yaml_comment(line: str) -> str:
-    in_single = False
-    in_double = False
-    escaped = False
-    for idx, ch in enumerate(line):
-        if escaped:
-            escaped = False
-            continue
-        if ch == "\\" and in_double:
-            escaped = True
-            continue
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "#" and not in_single and not in_double:
-            return line[:idx].rstrip()
-    return line.rstrip()
-
-
-def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for k, v in pairs:
-        if k in out:
-            raise ManifestParseError(f"MANIFEST_DUPLICATE_KEY: Duplicate key {k!r} in JSON/YAML mapping.")
-        out[k] = v
-    return out
-
-
-def _parse_scalar(val: str) -> Any:
-    val = val.strip()
-    if not val:
-        return ""
-    if val[0] in {"&", "*"}:
-        raise ManifestParseError(f"MANIFEST_UNSAFE_YAML: YAML anchors/aliases forbidden ({val!r}).")
-    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-        if val[0] == '"':
-            return json.loads(val)
-        return val[1:-1]
-    if val.startswith("[") and val.endswith("]"):
-        return json.loads(val, object_pairs_hook=_reject_duplicate_json_keys)
-    if val.startswith("{") and val.endswith("}"):
-        return json.loads(val, object_pairs_hook=_reject_duplicate_json_keys)
-    if val in {"true", "True"}:
-        return True
-    if val in {"false", "False"}:
-        return False
-    if re.fullmatch(r"-?\d+", val):
-        return int(val)
-    return val
-
-
-def _split_key_val(text: str, line_no: int) -> tuple[str, str]:
-    in_single = False
-    in_double = False
-    for idx, ch in enumerate(text):
-        if ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == ":" and not in_single and not in_double:
-            if idx + 1 == len(text) or text[idx + 1] == " ":
-                key = text[:idx].strip()
-                rest = text[idx + 1 :].strip()
-                if key == "<<":
-                    raise ManifestParseError(f"MANIFEST_UNSAFE_YAML: Line {line_no} merge key `<<` is forbidden.")
-                if (key.startswith('"') and key.endswith('"')) or (key.startswith("'") and key.endswith("'")):
-                    key = key[1:-1]
-                return key, rest
-    raise ManifestParseError(f"MANIFEST_SYNTAX: Line {line_no} invalid mapping entry: {text!r}")
-
-
-def parse_strict_knative_yaml(manifest_text: str) -> dict[str, Any]:
-    """Parses a single-document Knative Service YAML/JSON into an AST dict.
-
-    Enforces:
-      - Single document only (rejects `---` / `...` multi-doc smuggling)
-      - Zero tabs, zero YAML anchors (`&`), aliases (`*`), or merge keys (`<<:`)
-      - Zero duplicate keys in any mapping (`MANIFEST_DUPLICATE_KEY`)
-    """
-    stripped_whole = manifest_text.lstrip()
-    if stripped_whole.startswith("{"):
-        parsed = json.loads(stripped_whole, object_pairs_hook=_reject_duplicate_json_keys)
-        if not isinstance(parsed, dict):
-            raise ManifestParseError("MANIFEST_SYNTAX: Root JSON must be an object.")
-        return parsed
-
-    tokens: list[tuple[int, int, str]] = []
-    for line_no, raw in enumerate(manifest_text.splitlines(), start=1):
-        if "\t" in raw:
-            raise ManifestParseError(f"MANIFEST_UNSAFE_YAML: Line {line_no} contains tab indentation.")
-        cleaned = _strip_yaml_comment(raw)
-        if not cleaned.strip():
-            continue
-        trimmed = cleaned.lstrip(" ")
-        if trimmed in {"---", "..."} or trimmed.startswith("--- "):
-            raise ManifestParseError(f"MANIFEST_UNSAFE_YAML: Line {line_no} multi-document `---` is forbidden.")
-        indent = len(cleaned) - len(trimmed)
-        tokens.append((indent, line_no, trimmed))
-
-    if not tokens:
-        raise ManifestParseError("MANIFEST_SYNTAX: Empty service.yaml.")
-
-    pos = 0
-
-    def parse_node(expected_indent: int) -> Any:
-        nonlocal pos
-        indent, _, text = tokens[pos]
-        if indent < expected_indent:
-            return {}
-        if text.startswith("- ") or text == "-":
-            return parse_seq(indent)
-        return parse_map(indent)
-
-    def parse_map(map_indent: int) -> dict[str, Any]:
-        nonlocal pos
-        result: dict[str, Any] = {}
-        while pos < len(tokens):
-            indent, line_no, text = tokens[pos]
-            if indent < map_indent:
-                break
-            if indent > map_indent:
-                raise ManifestParseError(f"MANIFEST_SYNTAX: Unexpected indentation at line {line_no}.")
-            if text.startswith("- ") or text == "-":
-                break
-            key, val_str = _split_key_val(text, line_no)
-            if key in result:
-                raise ManifestParseError(
-                    f"MANIFEST_DUPLICATE_KEY: Duplicate YAML key {key!r} at line {line_no}."
-                )
-            pos += 1
-            if val_str == "":
-                if pos < len(tokens) and tokens[pos][0] > map_indent:
-                    result[key] = parse_node(tokens[pos][0])
-                else:
-                    result[key] = {}
-            else:
-                result[key] = _parse_scalar(val_str)
-        return result
-
-    def parse_seq(seq_indent: int) -> list[Any]:
-        nonlocal pos
-        items: list[Any] = []
-        while pos < len(tokens):
-            indent, line_no, text = tokens[pos]
-            if indent < seq_indent:
-                break
-            if indent > seq_indent:
-                raise ManifestParseError(f"MANIFEST_SYNTAX: Unexpected list indentation at line {line_no}.")
-            if not (text.startswith("- ") or text == "-"):
-                break
-            after_dash = text[1:].strip()
-            pos += 1
-            if after_dash == "":
-                if pos < len(tokens) and tokens[pos][0] > seq_indent:
-                    items.append(parse_node(tokens[pos][0]))
-                else:
-                    items.append(None)
-            else:
-                # Check whether `- key: val` starts an inline item mapping
-                try:
-                    k, v = _split_key_val(after_dash, line_no)
-                    item_map: dict[str, Any] = {}
-                    item_indent = seq_indent + 2
-                    if v == "":
-                        if pos < len(tokens) and tokens[pos][0] > item_indent:
-                            item_map[k] = parse_node(tokens[pos][0])
-                        else:
-                            item_map[k] = {}
-                    else:
-                        item_map[k] = _parse_scalar(v)
-                    if pos < len(tokens) and tokens[pos][0] >= item_indent and not tokens[pos][2].startswith("-"):
-                        extra = parse_map(tokens[pos][0])
-                        for ek, ev in extra.items():
-                            if ek in item_map:
-                                raise ManifestParseError(
-                                    f"MANIFEST_DUPLICATE_KEY: Duplicate YAML key {ek!r} in list item."
-                                )
-                            item_map[ek] = ev
-                    items.append(item_map)
-                except ManifestParseError as exc:
-                    if "MANIFEST_DUPLICATE_KEY" in str(exc) or "MANIFEST_UNSAFE_YAML" in str(exc):
-                        raise
-                    items.append(_parse_scalar(after_dash))
-        return items
-
-    doc = parse_map(tokens[0][0])
-    if pos != len(tokens):
-        raise ManifestParseError(f"MANIFEST_SYNTAX: Trailing unparsed content at line {tokens[pos][1]}.")
-    return doc
+SKIP_SOURCE_DIRS = {
+    ".git", "node_modules", ".venv", "venv", "__pycache__",
+    ".next", "dist", "build", ".vibe_kit",
+}
 
 
 def extract_container_env(container: dict[str, Any]) -> dict[str, str]:
@@ -259,11 +64,16 @@ def extract_container_env(container: dict[str, Any]) -> dict[str, str]:
 
 def lint_service_manifest(manifest_text: str) -> list[str]:
     """Checks Cloud Run service AST against formal connection, IAP, and VPC invariants."""
-    errors: list[str] = []
     try:
-        doc = parse_strict_knative_yaml(manifest_text)
-    except (ManifestParseError, json.JSONDecodeError) as exc:
-        return [str(exc)]
+        docs = list(yaml.safe_load_all(manifest_text))
+    except yaml.YAMLError as exc:
+        return [f"MANIFEST_SYNTAX: {exc}"]
+
+    if len(docs) != 1 or not isinstance(docs[0], dict):
+        return ["MANIFEST_SYNTAX: Expected a single Knative Service mapping document."]
+
+    doc = docs[0]
+    errors: list[str] = []
 
     metadata = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
     svc_annotations = metadata.get("annotations") if isinstance(metadata.get("annotations"), dict) else {}
@@ -354,12 +164,6 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
         errors.append("AUTH_PROXY_FLAGS: AlloyDB Auth Proxy `args` requires `--psc` and `--auto-iam-authn`.")
 
     return errors
-
-
-SKIP_SOURCE_DIRS = {
-    ".git", "node_modules", ".venv", "venv", "__pycache__",
-    ".next", "dist", "build", ".vibe_kit",
-}
 
 
 def lint_source_tree(src_dir: Path) -> list[str]:

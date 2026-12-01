@@ -1,15 +1,12 @@
 # ============================================================================
 # Housing Project Bootstrap (`infra/terraform/main.tf`)
 #
-# Provisions ANY customer GCP project (`var.project_id`) as a governed
-# Multi-Tenant Vibe Housing Project enforcing Z3 Theorems T1-T7:
-#   1. Pre-warmed AlloyDB Service Agent Vertex AI IAM (`0s` delay on ~2s births)
-#   2. Dedicated VPC + Cloud Run East-West DENY firewall (`T3`)
-#   3. Globally unique `<project_id>-vibe-state` HNS GCS bucket (`public_access_prevention = enforced`)
-#   4. Project-level Org Policies blocking SA JSON key creation
-#   5. Least-privilege `VibeBuilderScopedDeveloper` custom role + Broker SAs
-#   6. IAM Deny Policy blocking direct `cloudbuild.builds.create` & `setIamPolicy` (`T7`)
-#   7. Optional IAP-protected `vibe-provisioner` Cloud Run control-plane service
+# Provisions a shared GCP Vibe Housing Project:
+#   1. Pre-warmed AlloyDB & Cloud Run IAP Service Agents (`0s` propagation delay)
+#   2. Project-scoped Org Policies blocking SA JSON keys & public VM IPs
+#   3. Shared VPC + Cloud Run East-West DENY firewall + AlloyDB Auto-PSC Policy
+#   4. Hierarchical Namespace GCS bucket (`<project_id>-vibe-state`, no public access)
+#   5. Artifact Registry (`vibe-apps`) + `sa-vibe-provisioner` / `sa-vibe-deployer` SAs
 # ============================================================================
 
 terraform {
@@ -40,14 +37,8 @@ provider "google-beta" {
   region                = var.region
 }
 
-data "google_project" "vibe_host" {
-  project_id = var.project_id
-}
-
 locals {
   state_bucket_name = var.state_bucket_name != "" ? var.state_bucket_name : "${var.project_id}-vibe-state"
-  tag_parent        = var.tag_parent_project ? "projects/${var.project_id}" : "organizations/${var.org_id}"
-  tag_namespace     = var.org_tag_namespace != "" ? var.org_tag_namespace : (var.tag_parent_project ? var.project_id : var.org_id)
   egress_subnet     = "vibe-egress-${var.region}"
   psc_subnet        = "vibe-psc-${var.region}"
 
@@ -57,20 +48,16 @@ locals {
     "artifactregistry.googleapis.com",
     "cloudbuild.googleapis.com",
     "cloudresourcemanager.googleapis.com",
-    "cloudscheduler.googleapis.com",
     "compute.googleapis.com",
     "dns.googleapis.com",
-    "eventarc.googleapis.com",
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
     "iap.googleapis.com",
-    "monitoring.googleapis.com",
     "networkconnectivity.googleapis.com",
     "orgpolicy.googleapis.com",
     "run.googleapis.com",
     "servicenetworking.googleapis.com",
     "storage.googleapis.com",
-    "workflows.googleapis.com",
   ]
 }
 
@@ -82,7 +69,7 @@ resource "google_project_service" "apis" {
   disable_on_destroy = false
 }
 
-# 2. Pre-Warmed AlloyDB & IAP Service Agents (`0s` IAM Delay on ~2s Express Birth & Declarative `--iap` Rollouts!)
+# 2. Pre-Warmed AlloyDB & IAP Service Agents
 resource "google_project_service_identity" "alloydb_sa" {
   provider   = google-beta
   project    = var.project_id
@@ -136,7 +123,7 @@ resource "google_org_policy_policy" "disable_vm_external_ip" {
   depends_on = [google_project_service.apis]
 }
 
-# 4. Housing VPC + Zero East-West Lateral Movement Firewalls (Theorem T3)
+# 4. Housing VPC + Zero East-West Lateral Movement Firewalls + Auto-PSC Policy
 resource "google_compute_network" "vibe_vpc" {
   name                    = var.vpc_network_name
   auto_create_subnetworks = false
@@ -200,8 +187,7 @@ resource "google_network_connectivity_service_connection_policy" "alloydb_psc" {
   depends_on = [google_project_service.apis]
 }
 
-
-# 5. Hierarchical Namespace GCS Bucket (Tenant Managed Folders + Coldline Cryo)
+# 5. Hierarchical Namespace GCS Bucket (Tenant Managed Folders)
 resource "google_storage_bucket" "vibe_state" {
   name                        = local.state_bucket_name
   location                    = var.region
@@ -210,17 +196,6 @@ resource "google_storage_bucket" "vibe_state" {
 
   hierarchical_namespace {
     enabled = true
-  }
-
-  lifecycle_rule {
-    condition {
-      matches_prefix = ["cryo/"]
-      age            = 1
-    }
-    action {
-      type          = "SetStorageClass"
-      storage_class = "COLDLINE"
-    }
   }
 
   depends_on = [google_project_service.apis]
@@ -235,50 +210,15 @@ resource "google_artifact_registry_repository" "vibe_apps" {
   depends_on    = [google_project_service.apis]
 }
 
-# 7. Immutable Resource Manager Tag Keys (Dual-Key ABAC — Theorem T1)
-resource "google_tags_tag_key" "vibe_owner" {
-  parent      = local.tag_parent
-  short_name  = "vibe-owner"
-  description = "Immutable hyphen-free owner_slug bound by vibe-provisioner (Theorem T1)."
-  depends_on  = [google_project_service.apis]
-}
-
-resource "google_tags_tag_key" "vibe_app" {
-  parent      = local.tag_parent
-  short_name  = "vibe-app"
-  description = "Canonical app_slug bound by vibe-provisioner."
-  depends_on  = [google_project_service.apis]
-}
-
-# 8. Least-Privilege Custom Builder Role (Zero `delete`, `setIamPolicy`, `actAs`, `tagBindings`)
-resource "google_project_iam_custom_role" "vibe_builder_scoped" {
-  role_id     = "VibeBuilderScopedDeveloper"
-  title       = "Vibe Builder Scoped Developer"
-  description = "Read/connect strictly under dual-key ABAC CEL (`vibe--<owner>--` + Tag)."
-  permissions = [
-    "alloydb.clusters.get",
-    "alloydb.instances.get",
-    "alloydb.instances.connect",
-    "run.services.get",
-    "run.revisions.get",
-    "logging.logEntries.list",
-  ]
-}
-
-# 9. Privileged Broker Identities (Control Plane & Deploy Broker ONLY)
+# 7. Housing Build & Schema-Migration Service Accounts
 resource "google_service_account" "vibe_provisioner" {
   account_id   = "sa-vibe-provisioner"
-  display_name = "Vibe Provisioner MCP Control Plane"
+  display_name = "Vibe VPC Schema Bootstrap & Migration Runner"
 }
 
 resource "google_service_account" "vibe_deployer" {
   account_id   = "sa-vibe-deployer"
-  display_name = "Vibe Cloud Build Deploy Broker"
-}
-
-resource "google_service_account" "vibe_day2_ops" {
-  account_id   = "sa-vibe-day2-ops"
-  display_name = "Vibe Day-2 Autonomous Ops (IAP-Gated Backup, Cryo-Freeze, Graduation)"
+  display_name = "Vibe Cloud Build Image Builder"
 }
 
 resource "google_project_iam_member" "deployer_roles" {
@@ -298,57 +238,11 @@ resource "google_project_iam_member" "deployer_roles" {
 resource "google_project_iam_member" "provisioner_roles" {
   for_each = toset([
     "roles/alloydb.admin",
-    "roles/alloydb.databaseUser",          # IAM-based `alloydbsuperuser` DB login for platform_bootstrap_v2.sql
-    "roles/cloudbuild.builds.editor",      # ONLY vibe-provisioner may submit Cloud Build jobs!
-    "roles/compute.networkAdmin",          # PSC forwarding rule & endpoint management
-    "roles/dns.admin",                     # Private DNS zone/record binding for PSC pscDnsName
-    "roles/iam.serviceAccountAdmin",
-    "roles/resourcemanager.tagUser",
+    "roles/alloydb.databaseUser",
     "roles/serviceusage.serviceUsageConsumer",
-    "roles/storage.admin",
+    "roles/storage.objectAdmin",
   ])
   project = var.project_id
   role    = each.value
   member  = "serviceAccount:${google_service_account.vibe_provisioner.email}"
 }
-
-resource "google_project_iam_member" "day2_ops_roles" {
-  for_each = toset([
-    "roles/alloydb.admin",
-    "roles/monitoring.viewer",
-    "roles/storage.objectAdmin",
-    "roles/workflows.invoker",
-  ])
-  project = var.project_id
-  role    = each.value
-  member  = "serviceAccount:${google_service_account.vibe_day2_ops.email}"
-}
-
-# 10. Optional Hard IAM Deny Policy (Requires Organization-level roles/iam.denyAdmin)
-resource "google_iam_deny_policy" "vibe_block_builder_escalation" {
-  provider     = google-beta
-  count        = var.enable_iam_deny_policy ? 1 : 0
-  parent       = urlencode("cloudresourcemanager.googleapis.com/projects/${data.google_project.vibe_host.number}")
-  name         = "vibe-block-direct-build-and-iam-tamper"
-  display_name = "Block direct Cloud Build submission, IAP policy changes, and tag tampering"
-
-  rules {
-    description = "Only Housing service accounts and exempted admins may trigger Cloud Build, alter Cloud Run IAM, or mutate tags."
-    deny_rule {
-      denied_principals = ["principalSet://goog/public:all"]
-      exception_principals = concat([
-        "principal://iam.googleapis.com/projects/${data.google_project.vibe_host.number}/serviceAccounts/${google_service_account.vibe_provisioner.email}",
-        "principal://iam.googleapis.com/projects/${data.google_project.vibe_host.number}/serviceAccounts/${google_service_account.vibe_deployer.email}",
-        "principal://iam.googleapis.com/projects/${data.google_project.vibe_host.number}/serviceAccounts/${google_service_account.vibe_day2_ops.email}",
-      ], var.admin_exception_principals)
-      denied_permissions = [
-        "cloudbuild.googleapis.com/builds.create",
-        "run.googleapis.com/services.setIamPolicy",
-        "cloudresourcemanager.googleapis.com/tagBindings.create",
-        "cloudresourcemanager.googleapis.com/tagBindings.delete",
-      ]
-    }
-  }
-  depends_on = [google_project_service.apis]
-}
-

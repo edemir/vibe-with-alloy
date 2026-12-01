@@ -17,8 +17,8 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install Z3 SMT Solver
-        run: pip install z3-solver
+      - name: Install Z3 SMT Solver & PyYAML
+        run: pip install z3-solver pyyaml
 
       - name: Set up Terraform & Validate Housing Project Module
         uses: hashicorp/setup-terraform@v3

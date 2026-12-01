@@ -31,12 +31,10 @@ output "provisioner_service_account" {
 output "housing_config_json" {
   description = "Machine-readable housing configuration bundled into `<org>-vibe-workgroup/references/vibe-housing.json`."
   value = jsonencode({
-    project_id        = var.project_id
-    region            = var.region
-    state_bucket      = google_storage_bucket.vibe_state.name
-    vpc_network       = google_compute_network.vibe_vpc.name
-    vpc_subnet        = google_compute_subnetwork.cloudrun_egress.name
-    org_tag_namespace = local.tag_namespace
-    workforce_pool_id = var.workforce_pool_id
+    project_id   = var.project_id
+    region       = var.region
+    state_bucket = google_storage_bucket.vibe_state.name
+    vpc_network  = google_compute_network.vibe_vpc.name
+    vpc_subnet   = google_compute_subnetwork.cloudrun_egress.name
   })
 }
