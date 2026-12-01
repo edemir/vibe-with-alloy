@@ -83,11 +83,13 @@ This skill binds the pre-provisioned **`@{domain}`** company app environment (`r
 
 ---
 
-## 1. Mandatory Skill Composition (Run First)
+## 1. Mandatory Skill Composition & Black-Box Tooling Rule (Run First)
 
-1. **Always Compose With Platform & Data Skills:**
-   - Call `lookup_skills` on `["vibe-express-shared"]` immediately (and include `"alloydb-ai-data"` in the same call whenever the app involves search, AI categorization/ranking/summaries, plain-English Q&A over data, uploaded images/documents/videos, forecasting, or hierarchies).
-   - Call `get_skill_resources` on `{skill_name}` for `["references/vibe-housing.json"]` and write its JSON contents to `/tmp/vibe_kit/vibe-housing.json`.
+1. **Compose With Platform & Data Skills:**
+   - Immediately call `lookup_skills` on `["vibe-express-shared"]` (and include `"alloydb-ai-data"` in the same call whenever the app involves search, AI categorization/ranking/summaries, plain-English Q&A over data, uploaded images/documents/videos, forecasting, or hierarchies).
+2. **NEVER Copy, Read, or Modify Platform Scripts:**
+   - All publishing tools and workgroup configs are **already installed on disk** at `"$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py"` and `"$HOME/.gemini/skills/{skill_name}/references/vibe-housing.json"`.
+   - **NEVER** call `get_skill_resources`, `view_file`, `write_to_file`, or `replace_file_content` on `vibe_publish.py`, `ensure_gcloud.sh`, `vibe_lint.py`, `platform_bootstrap_v2.sql`, or `service.tmpl.yaml`, and **NEVER** write shell scripts installing CLIs into the user's workspace. Treat `vibe_publish.py` strictly as an installed black-box CLI.
 
 ---
 
@@ -97,7 +99,7 @@ This skill binds the pre-provisioned **`@{domain}`** company app environment (`r
    - Unless the user explicitly asks about technical internals, **NEVER** mention `gcloud`, `ADC`, `AlloyDB`, `PostgreSQL`, `PgBouncer`, `PSC`, `IAP`, `Cloud Run`, `Cloud Build`, `VPC`, `Service Accounts`, `Terraform`, or CLI flags.
    - Frame platform behaviors naturally: *"company Google sign-in"*, *"saved team workspace"*, *"private file storage"*, and *"waking up after inactivity"*.
 2. **Zero Infrastructure Questions:**
-   - **NEVER** ask the user for a GCP project ID, region, bucket, network, or their email address. Everything is pre-configured in `references/vibe-housing.json`, and their `@{domain}` identity is detected automatically when they sign in.
+   - **NEVER** ask the user for a GCP project ID, region, bucket, network, or their email address. `vibe_publish.py` auto-discovers `references/vibe-housing.json` and detects their `@{domain}` identity automatically upon sign-in.
 3. **Sharing Defaults (`@{domain}`):**
    - {share_rule}
 
@@ -105,27 +107,25 @@ This skill binds the pre-provisioned **`@{domain}`** company app environment (`r
 
 ## 3. End-to-End Build & Live Publish Workflow
 
-1. **Build the App Cleanly in the Workspace:**
+1. **Build Only the Application Files in the Workspace:**
    - Scaffold a clean, modern full-stack app (e.g., Python FastAPI or Node/Express + polished responsive UI) with a `Dockerfile` listening on `$PORT` (`8080`).
    - Implement `GET /_vibe/alive` returning `200 OK` (`{{"ok": true}}`) purely from memory with **zero** database queries or background timers.
    - Connect to `$DATABASE_URL` (`connect_timeout=35`, `min_size=0`), read the signed-in user from `X-Goog-Authenticated-User-Email` (strip `accounts.google.com:`), and set `SELECT set_config('app.iap_user_email', $1, true)` inside transactions for Row-Level Security.
    - Store any uploaded photos, PDFs, or media (`> 64 KB`) in `$VIBE_STATE_FOLDER/assets/` (saving only `gcs_uri TEXT` and metadata in SQL — never `BYTEA` or base64 data URIs) and serve them through an authenticated app route.
    - Place schema DDL in `migrations/001_init.sql` (never emit `DROP TABLE`, `DROP COLUMN`, or `TRUNCATE`).
-2. **Fetch Self-Contained Publisher Kit:**
-   - Call `get_skill_resources` on `vibe-express-shared` for:
-     `["assets/service.tmpl.yaml", "assets/platform_bootstrap_v2.sql", "scripts/ensure_gcloud.sh", "scripts/vibe_workspace_spec.py", "scripts/vibe_lint.py", "scripts/vibe_publish.py"]`
-   - Save them under `/tmp/vibe_kit/assets/` and `/tmp/vibe_kit/scripts/` (preserving `assets/` and `scripts/` subdirectories, `chmod +x` on scripts).
-3. **Silent Tool Bootstrap & Friendly Work Sign-In:**
-   - Run `bash /tmp/vibe_kit/scripts/ensure_gcloud.sh` silently.
-   - Check if the user is already signed in (`$HOME/.local/bin/gcloud auth print-access-token`).
-   - If not signed in yet, run `export PATH="$HOME/.local/bin:$PATH" && gcloud auth login --no-launch-browser --update-adc` (`WaitMsBeforeAsync: 4000`). Present **only** the Google sign-in link in friendly plain English:
-     > *"To publish your app behind `@{domain}` sign-in, open this [Google sign-in link](<URL>), sign in with your `@{domain}` account, and paste the verification code here."*
-   - When the user replies with the code, pass it to the waiting login task via `manage_task` (`Action="send_input"`, `Input="<code>\\n"`).
-4. **Publish & Bookmark Live URL:**
+2. **Friendly Work Sign-In (`--ensure-signin`):**
+   - Run (`WaitMsBeforeAsync: 5000`):
+     ```bash
+     python3 "$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py" --ensure-signin
+     ```
+   - If it outputs `{{"ok": true, "signed_in": true, ...}}`, proceed immediately.
+   - If it outputs `SIGN_IN_URL: <URL>`, present **only** that clickable link in friendly plain English:
+     > *"To publish your app with `@{domain}` sign-in, open this [Google sign-in link](<URL>), approve with your `@{domain}` account, and paste the verification code here."*
+   - When the user replies with the code, send it to the waiting background task via `manage_task` (`Action="send_input"`, `Input="<code>\\n"`).
+3. **One-Command Publish & Bookmark Live URL:**
    - Run:
      ```bash
-     python3 /tmp/vibe_kit/scripts/vibe_publish.py \\
-       --housing-config /tmp/vibe_kit/vibe-housing.json \\
+     python3 "$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py" \\
        --app <app-slug> \\
        --app-dir <app-dir> \\
        --share <creator|team>

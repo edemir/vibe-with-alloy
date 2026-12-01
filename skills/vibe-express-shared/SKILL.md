@@ -13,10 +13,12 @@ Apply these universal platform, isolation, liveness, and data-safety invariants 
 
 ## 0. Invisible Infrastructure UX & Resolving the Target Housing Project
 
-1. **Zero-Jargon Persona for Non-Technical Builders:** Unless the user explicitly asks about cloud internals, speak **100% in plain product language**. Never mention `gcloud`, `ADC`, `AlloyDB`, `PgBouncer`, `PSC`, `IAP`, `Cloud Build`, service accounts, or CLI flags in user-facing responses, and never ask the user for GCP project IDs, regions, or their email address when resolvable automatically.
+1. **Zero-Jargon Persona & Black-Box Platform Scripts:**
+   - Unless the user explicitly asks about cloud internals, speak **100% in plain product language**. Never mention `gcloud`, `ADC`, `AlloyDB`, `PgBouncer`, `PSC`, `IAP`, `Cloud Build`, service accounts, or CLI flags in user-facing responses.
+   - **NEVER copy, write, or modify platform scripts (`vibe_publish.py`, `ensure_gcloud.sh`, `vibe_lint.py`, `platform_bootstrap_v2.sql`, `service.tmpl.yaml`) into the user's project directory.** They are pre-installed on disk at `"$HOME/.gemini/skills/vibe-express-shared/scripts/"` and run directly in place.
 2. **Resolve the Target Housing Project (`vibe-housing.json`) Silently in Strict Order:**
-   - **Workgroup Config Skill (`*-vibe-workgroup` in `<skills>`):** Check `<skills>` first. If an organization/workgroup config skill (such as `<org>-vibe-workgroup`) is installed, **immediately call `lookup_skill` on it** and fetch its `references/vibe-housing.json` via `get_skill_resources`! This provides `project_id`, `region`, `state_bucket`, `vpc_network`, `vpc_subnet`, and `team_share_principal` with zero user prompts.
-   - **Explicit User Input or Local Manifest:** Otherwise check explicit user input, `./vibe-housing.json` (`terraform output -raw housing_config_json > vibe-housing.json`), `$VIBE_PROJECT_ID`, or `$GOOGLE_CLOUD_PROJECT`.
+   - **Workgroup Config Skill (`*-vibe-workgroup` in `<skills>`):** Check `<skills>` first. If an organization/workgroup config skill (such as `<org>-vibe-workgroup`) is installed, call `lookup_skill` on it — `vibe_publish.py` automatically discovers `$HOME/.gemini/skills/*-vibe-workgroup/references/vibe-housing.json` with zero user prompts.
+   - **Explicit User Input or Local Manifest:** Otherwise check explicit user input, `./vibe-housing.json`, `$VIBE_PROJECT_ID`, or `$GOOGLE_CLOUD_PROJECT`.
    - **Ask Only as Last Resort:** Ask for a target project only if none of the above exist and the user wants a live deployment.
 
 ---
@@ -55,17 +57,16 @@ Apply these universal platform, isolation, liveness, and data-safety invariants 
 1. **Shallow `/_vibe/alive` Probe & Zero Pingers:** Cloud Run `startupProbe` / `livenessProbe` MUST target `/_vibe/alive` returning static HTTP `200 OK` from RAM with **zero SQL**. Never add `setInterval`, `cron`, or background DB pollers.
 2. **`wakeUpSingleflight` + `350ms` Cached Shell:** Coalesce concurrent cold-start requests behind a single in-process `SELECT 1` wake mutex (`connect_timeout=35`), serving cached shell metadata from `${VIBE_STATE_FOLDER}` and streaming wake progress (`/_vibe/wake-status` SSE `waking` → `db_ready`).
 3. **Autonomous Live Publishing from Any Empty Workspace (`vibe_publish.py`):**
-   Even when no GitHub repo is attached, fetch `assets/service.tmpl.yaml`, `assets/platform_bootstrap_v2.sql`, `scripts/ensure_gcloud.sh`, `scripts/vibe_workspace_spec.py`, `scripts/vibe_lint.py`, and `scripts/vibe_publish.py` via `get_skill_resources` and write them into `/tmp/vibe_kit/assets/` and `/tmp/vibe_kit/scripts/` (preserving `assets/` and `scripts/` sibling directories):
-   - **Step A — Silent CLI Bootstrap & Friendly Sign-In:** Run `bash /tmp/vibe_kit/scripts/ensure_gcloud.sh`. Check `$HOME/.local/bin/gcloud auth print-access-token` silently. If unauthenticated, launch `export PATH="$HOME/.local/bin:$PATH" && gcloud auth login --no-launch-browser --update-adc` (`WaitMsBeforeAsync: 4000`), show the user **only** the clickable Google sign-in URL in plain product language (*"Sign in with your work Google account to publish your app, then paste the verification code here"*), and feed their pasted code back via `manage_task` (`send_input`).
+   Execute the pre-installed publisher directly from `$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py` (never copy `ensure_gcloud.sh` or `vibe_publish.py` into the app repo):
+   - **Step A — Silent CLI Bootstrap & Friendly Sign-In (`--ensure-signin`):** Run `python3 "$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py" --ensure-signin` (`WaitMsBeforeAsync: 5000`). If it prints `SIGN_IN_URL: <url>`, show the user **only** that clickable Google sign-in link in plain product language (*"Sign in with your work Google account to publish your app, then paste the verification code here"*), and feed their pasted code back via `manage_task` (`send_input`).
    - **Step B — One-Command Provision + Migrate + Publish:** Run:
      ```bash
-     python3 /tmp/vibe_kit/scripts/vibe_publish.py \
-       --housing-config /tmp/vibe_kit/vibe-housing.json \
+     python3 "$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py" \
        --app <app_slug> \
        --app-dir <app_dir> \
        --share <creator|team>
      ```
-     Use `--share team` when the user asks to share/publish for their team or coworkers, or `--share creator` for private drafts. `vibe_publish.py` auto-detects the signed-in email, runs `vibe_lint.py` source & Knative AST gates, provisions the isolated Express PG 18 slice + scoped GCS Managed Folder, applies Ring-1/2 blast shields + idempotent `migrations/*.sql` inside `vibe-shared-vpc`, builds an immutable `@sha256` container under `sa-vibe-deployer`, deploys the 3-sidecar `--iap` service, binds access, and prints the live `url`. Always bookmark the live `url` as a `UserFacing: true` `.url.json` artifact!
+     Use `--share team` when the user asks to share/publish for their team or coworkers, or `--share creator` for private drafts. `vibe_publish.py` auto-discovers `vibe-housing.json` and the signed-in email, runs `vibe_lint.py` source & Knative AST gates, provisions the isolated Express PG 18 slice + scoped GCS Managed Folder, applies Ring-1/2 blast shields + idempotent `migrations/*.sql` (`_vibe_security.schema_migrations`) inside `vibe-shared-vpc`, builds an immutable `@sha256` container under `sa-vibe-deployer`, deploys the 3-sidecar `--iap` service, binds access, and prints the live `url`. Always bookmark the live `url` as a `UserFacing: true` `.url.json` artifact!
 4. **Headless CI / IAP Broker Rollout (`vibe_deploy.sh`):**
    When generating manifests offline or deploying via an external IAP Deploy Broker:
    ```bash

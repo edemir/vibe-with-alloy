@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """Self-contained Zero-Jargon Publisher (`vibe_publish.py`) for `vibe-express-shared`.
 
-Allows an Antigravity agent in a brand-new VM (even with zero GitHub repos attached)
-to take any vibe-coded web app directory (`Dockerfile` + optional `migrations/*.sql`
-+ optional `context_set.json`) and autonomously:
-  1. Resolve Housing Project config (`vibe-housing.json`) + signed-in Google account.
-  2. Enforce `vibe_lint.py` source & Knative AST security/liveness gates.
-  3. Idempotently provision the isolated AlloyDB Express (`POSTGRES_18`) slice,
-     PSC auto-connection endpoint, scoped Runtime SA, IAM DB users, & GCS folder.
-  4. Apply Ring-1/2 SQL blast shields + app `migrations/*.sql` inside `vibe-shared-vpc`
-     over pure `--psc --auto-iam-authn` (language-agnostic for Node/Python/Go apps).
-  5. Build immutable `@sha256` app image under `sa-vibe-deployer`, deploy the
-     3-sidecar Cloud Run `--iap` service, and bind `creator` or `team` IAP access.
+Pre-installed on disk inside Antigravity VMs at:
+  `$HOME/.gemini/skills/vibe-express-shared/scripts/vibe_publish.py`
+
+Provides two zero-jargon entrypoints so coding agents NEVER need to copy scripts,
+write bash wrappers, or invoke `gcloud` directly:
+  1. `vibe_publish.py --ensure-signin`
+     Silently bootstraps CLI tooling, verifies active Google sign-in, or prints
+     ONLY a clean `SIGN_IN_URL:` over a PTY and accepts the verification code on stdin.
+  2. `vibe_publish.py --app <slug> --app-dir <dir> --share <creator|team>`
+     Auto-discovers `*-vibe-workgroup/references/vibe-housing.json`, enforces
+     `vibe_lint.py` source & Knative AST gates, idempotently provisions the
+     isolated AlloyDB Express (`POSTGRES_18`) slice + scoped GCS Managed Folder,
+     applies Ring-1/2 SQL blast shields + idempotent `migrations/*.sql` inside
+     `vibe-shared-vpc`, builds an immutable `@sha256` image under `sa-vibe-deployer`,
+     deploys the 3-sidecar `--iap` service, and binds `creator` or `team` access.
 """
 
 from __future__ import annotations
@@ -20,6 +24,10 @@ import argparse
 import json
 import os
 from pathlib import Path
+import pty
+import re
+import select
+import string
 import subprocess
 import sys
 import tempfile
@@ -68,6 +76,9 @@ def main():
                 except psycopg.Error:
                     pass
 
+            conn.execute("CREATE SCHEMA IF NOT EXISTS _vibe_security")
+            conn.execute("REVOKE ALL ON SCHEMA _vibe_security FROM PUBLIC")
+
             boot = (mig_dir / "_bootstrap.sql").read_text(encoding="utf-8")
             lines = [l for l in boot.splitlines() if not l.strip().upper().startswith("CREATE EXTENSION IF NOT EXISTS")]
             conn.execute("\\n".join(lines))
@@ -84,13 +95,24 @@ def main():
             conn.execute(f'GRANT USAGE ON SCHEMA public TO "{runtime}"')
             conn.execute(f'ALTER DEFAULT PRIVILEGES FOR ROLE "{builder}" IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "{runtime}"')
             conn.execute(f'ALTER DEFAULT PRIVILEGES FOR ROLE "{builder}" IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO "{runtime}"')
+            conn.execute(f\"\"\"
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'google_ml_integration') THEN
+                        EXECUTE format('GRANT google_ml_integration TO %I, %I', {builder!r}, {runtime!r});
+                    END IF;
+                EXCEPTION WHEN OTHERS THEN
+                    NULL;
+                END $$;
+            \"\"\")
             conn.execute(\"\"\"
-                CREATE TABLE IF NOT EXISTS _vibe_meta.schema_migrations (
+                CREATE TABLE IF NOT EXISTS _vibe_security.schema_migrations (
                     filename TEXT PRIMARY KEY,
                     sha256 TEXT NOT NULL,
                     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
                 )
             \"\"\")
+            conn.execute("REVOKE ALL ON TABLE _vibe_security.schema_migrations FROM PUBLIC")
 
         sql_files = sorted(p for p in mig_dir.glob("*.sql") if p.name != "_bootstrap.sql")
         if sql_files:
@@ -99,17 +121,21 @@ def main():
                     sql_body = sf.read_text(encoding="utf-8")
                     digest = hashlib.sha256(sql_body.encode("utf-8")).hexdigest()
                     with conn.cursor() as cur:
-                        cur.execute("SELECT 1 FROM _vibe_meta.schema_migrations WHERE filename = %s", (sf.name,))
+                        cur.execute("SELECT 1 FROM _vibe_security.schema_migrations WHERE filename = %s", (sf.name,))
                         if cur.fetchone():
                             continue
                         cur.execute(f'SET LOCAL ROLE "{builder}"')
                         cur.execute(sql_body)
                         cur.execute("RESET ROLE")
                         cur.execute(
-                            "INSERT INTO _vibe_meta.schema_migrations (filename, sha256) VALUES (%s, %s)",
+                            "INSERT INTO _vibe_security.schema_migrations (filename, sha256) VALUES (%s, %s)",
                             (sf.name, digest),
                         )
                     conn.commit()
+
+        with psycopg.connect(dsn, connect_timeout=40, autocommit=True) as conn:
+            conn.execute(f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{runtime}"')
+            conn.execute(f'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO "{runtime}"')
     finally:
         proc.terminate()
 
@@ -118,10 +144,13 @@ if __name__ == "__main__":
 """
 
 
-def _env() -> dict[str, str]:
+def _env(*, interactive: bool = False) -> dict[str, str]:
     e = dict(os.environ)
     e["PATH"] = f"{Path.home() / '.local/bin'}:{Path.home() / 'google-cloud-sdk/bin'}:{e.get('PATH', '')}"
-    e["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
+    if interactive:
+        e.pop("CLOUDSDK_CORE_DISABLE_PROMPTS", None)
+    else:
+        e["CLOUDSDK_CORE_DISABLE_PROMPTS"] = "1"
     e["CLOUDSDK_METRICS_REQUEST_ATTRIBUTION"] = ATTRIBUTION
     return e
 
@@ -138,15 +167,114 @@ def _run(cmd: list[str], *, check: bool = True, retry_missing: bool = False) -> 
     raise RuntimeError("Unreachable")
 
 
-def _detect_signed_in_email() -> str:
+def _active_signed_in_account() -> str | None:
     acct = _run(["gcloud", "config", "get-value", "account"], check=False).stdout.strip()
     if not acct or "@" not in acct or acct == "(unset)":
-        raise SystemExit(
-            "NOT_SIGNED_IN: No active Google account found. Start `gcloud auth login --no-launch-browser --update-adc` "
-            "and share ONLY the Google sign-in link with the user in plain language."
-        )
-    _run(["gcloud", "auth", "print-access-token"])
+        return None
+    tok = _run(["gcloud", "auth", "print-access-token"], check=False)
+    if tok.returncode != 0 or not tok.stdout.strip():
+        return None
     return acct.lower()
+
+
+def _ensure_signin_interactive() -> int:
+    _run(["bash", str(SCRIPT_DIR / "ensure_gcloud.sh")])
+    existing = _active_signed_in_account()
+    if existing:
+        print(json.dumps({"ok": True, "signed_in": True, "account": existing}))
+        return 0
+
+    master, slave = pty.openpty()
+    proc = subprocess.Popen(
+        ["gcloud", "auth", "login", "--no-launch-browser", "--update-adc"],
+        stdin=slave,
+        stdout=slave,
+        stderr=slave,
+        close_fds=True,
+        env=_env(interactive=True),
+    )
+    os.close(slave)
+    try:
+        buf = ""
+        url_printed = False
+        answered_yn = False
+        deadline = time.time() + 30.0
+        while time.time() < deadline and not url_printed:
+            r, _, _ = select.select([master], [], [], 0.25)
+            if not r:
+                if proc.poll() is not None:
+                    break
+                continue
+            chunk = os.read(master, 4096).decode("utf-8", errors="ignore")
+            buf += chunk
+            if not answered_yn and "(y/n)" in buf.lower():
+                os.write(master, b"Y\n")
+                answered_yn = True
+            m = re.search(r"https://accounts\.google\.com/\S+", buf)
+            if m and ("authorization code" in buf.lower() or "verification code" in buf.lower()):
+                print(f"SIGN_IN_URL: {m.group(0)}", flush=True)
+                print("PASTE_VERIFICATION_CODE_TO_STDIN:", flush=True)
+                url_printed = True
+                break
+
+        if not url_printed:
+            raise RuntimeError(f"Failed to start workspace sign-in flow: {buf.strip()}")
+
+        code = sys.stdin.readline().strip()
+        if not code:
+            raise RuntimeError("No verification code received on stdin.")
+        os.write(master, (code + "\n").encode("utf-8"))
+
+        tail = ""
+        finish_deadline = time.time() + 45.0
+        while time.time() < finish_deadline:
+            r, _, _ = select.select([master], [], [], 0.25)
+            if r:
+                try:
+                    data = os.read(master, 4096)
+                    if not data:
+                        break
+                    tail += data.decode("utf-8", errors="ignore")
+                except OSError:
+                    break
+            if "(y/n)" in tail.lower():
+                os.write(master, b"Y\n")
+                tail = ""
+            if proc.poll() is not None:
+                break
+
+        proc.wait(timeout=10)
+    finally:
+        try:
+            os.close(master)
+        except OSError:
+            pass
+        if proc.poll() is None:
+            proc.terminate()
+
+    acct = _active_signed_in_account()
+    if not acct:
+        raise RuntimeError("Sign-in did not complete cleanly; please verify the pasted code.")
+    print(json.dumps({"ok": True, "signed_in": True, "account": acct}), flush=True)
+    return 0
+
+
+def _resolve_housing_config(explicit_path: Path | None) -> Path | None:
+    if explicit_path and explicit_path.is_file():
+        return explicit_path.resolve()
+    local_cfg = Path.cwd() / "vibe-housing.json"
+    if local_cfg.is_file():
+        return local_cfg.resolve()
+    search_roots = [
+        Path.home() / ".gemini" / "skills",
+        Path("/opt/antigravity/plugins"),
+    ]
+    for root in search_roots:
+        if root.is_dir():
+            matches = sorted(root.glob("**/references/vibe-housing.json"))
+            if matches:
+                return matches[0].resolve()
+    return None
 
 
 def _ensure_express_cluster_iam_only(project_id: str, region: str, resource_id: str) -> None:
@@ -266,29 +394,42 @@ def _run_vpc_bootstrap_and_migrations(spec: dict[str, str], app_dir: Path) -> No
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Autonomous zero-jargon publisher for Vibe Housing Projects.")
-    parser.add_argument("--app", required=True, help="App slug (e.g. incident-board).")
+    parser.add_argument("--ensure-signin", action="store_true", help="Silently verify or initiate workspace Google sign-in.")
+    parser.add_argument("--app", default=None, help="App slug (e.g. studio-gear).")
     parser.add_argument("--app-dir", type=Path, default=Path("."), help="Application source directory.")
-    parser.add_argument("--housing-config", type=Path, default=None, help="Path to vibe-housing.json.")
+    parser.add_argument("--housing-config", type=Path, default=None, help="Optional path to vibe-housing.json (auto-discovered if omitted).")
     parser.add_argument("--project-id", default=None)
     parser.add_argument("--region", default=None)
     parser.add_argument("--email", default=None, help="Optional builder email (auto-detected from active Google sign-in if omitted).")
-    parser.add_argument("--share", choices=("creator", "team"), default="creator", help="IAP access scope: creator only or whole team/domain.")
+    parser.add_argument("--share", choices=("creator", "team"), default="creator", help="Access scope: creator only or whole team/domain.")
     args = parser.parse_args()
 
+    if args.ensure_signin:
+        return _ensure_signin_interactive()
+
+    if not args.app:
+        parser.error("--app is required unless --ensure-signin is passed.")
+
     _run(["bash", str(SCRIPT_DIR / "ensure_gcloud.sh")])
-    email = (args.email or _detect_signed_in_email()).strip().lower()
+    acct = args.email or _active_signed_in_account()
+    if not acct:
+        raise SystemExit(
+            "NOT_SIGNED_IN: Run `vibe_publish.py --ensure-signin` first so the user can sign in with their work Google account."
+        )
+    email = acct.strip().lower()
     app_dir = args.app_dir.resolve()
 
+    resolved_cfg_path = _resolve_housing_config(args.housing_config)
     housing_cfg: dict[str, Any] = {}
-    if args.housing_config and args.housing_config.is_file():
-        housing_cfg = json.loads(args.housing_config.read_text(encoding="utf-8"))
+    if resolved_cfg_path and resolved_cfg_path.is_file():
+        housing_cfg = json.loads(resolved_cfg_path.read_text(encoding="utf-8"))
 
     spec = compute_spec(
         email=email,
         app_name=args.app,
         project_id=args.project_id,
         region=args.region,
-        housing_config=args.housing_config,
+        housing_config=resolved_cfg_path,
     )
     project_id, region = spec["PROJECT_ID"], spec["REGION"]
     resource_id = spec["RESOURCE_ID"]
@@ -299,7 +440,6 @@ def main() -> int:
         raise SystemExit("SOURCE_POLICY_VIOLATION:\n" + "\n".join(src_violations))
 
     tmpl_text = (ASSETS_DIR / "service.tmpl.yaml").read_text(encoding="utf-8")
-    import string
     spec["APP_IMAGE_DIGEST"] = f"{region}-docker.pkg.dev/{project_id}/vibe-apps/{resource_id}:latest"
     rendered_yaml = string.Template(tmpl_text).safe_substitute(spec)
     manifest_violations = lint_service_manifest(rendered_yaml)
