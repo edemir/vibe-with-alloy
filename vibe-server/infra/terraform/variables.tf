@@ -56,3 +56,46 @@ variable "enforce_project_org_policies" {
   type        = bool
   default     = true
 }
+
+variable "publisher_image" {
+  description = "Digest-pinned vibe-publisher image (`<region>-docker.pkg.dev/<project>/vibe-apps/vibe-publisher@sha256:...`). Leave empty on the first apply, build the image, then re-apply."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.publisher_image == "" || can(regex("@sha256:[0-9a-f]{64}$", var.publisher_image))
+    error_message = "publisher_image must be pinned by digest (@sha256:...)."
+  }
+}
+
+variable "builder_principals" {
+  description = "Who may publish apps (granted ONLY roles/run.invoker on vibe-publisher), e.g. [\"group:vibe-builders@acme.com\"]."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for p in var.builder_principals : can(regex("^(user|group|domain):[^\\s]+$", p))])
+    error_message = "builder_principals must be user:, group: or domain: principals (never allUsers / allAuthenticatedUsers)."
+  }
+}
+
+variable "allowed_email_domains" {
+  description = "Company email domains whose verified users may publish and receive shares, e.g. [\"acme.com\"]."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.allowed_email_domains) > 0 && alltrue([for d in var.allowed_email_domains : can(regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$", d))])
+    error_message = "allowed_email_domains must list at least one lowercase domain."
+  }
+}
+
+variable "team_share_principal" {
+  description = "Principal used when a builder shares an app with \"team\" (e.g. group:vibe-team@acme.com). Empty disables team sharing."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.team_share_principal == "" || can(regex("^(group|domain):[^\\s]+$", var.team_share_principal))
+    error_message = "team_share_principal must be a group: or domain: principal."
+  }
+}

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Artifact-Coupled Z3 SMT Formal Security & Isolation Suite (`verify_vibe_security.py`).
 
-Proves 10 end-to-end security, non-interference, blast-shield, capacity, FinOps liveness,
-RLS connection-pooling, AI prompt-injection isolation, and plugin supply-chain theorems
-directly coupled to the live repository artifacts:
-  - `vibe-server/infra/terraform/main.tf`
-  - `vibe-builder/skills/vibe-express-shared/assets/service.tmpl.yaml`
-  - `vibe-builder/skills/vibe-express-shared/assets/platform_bootstrap_v2.sql`
-  - `formal-proofs/vibe_lint.py`
+Proves 18 end-to-end security, non-interference, blast-shield, capacity, FinOps liveness,
+RLS connection-pooling, AI prompt-injection isolation, plugin supply-chain, and publisher
+boundary theorems (identity, ownership, uploads, build sandbox, escalation, gate ordering,
+migration privilege, IAP-only sharing) directly coupled to the live repository artifacts:
+  - `vibe-server/infra/terraform/{main.tf,variables.tf}`
+  - `publisher/vibe_publisher/` (identity, naming, uploads, pipeline, lint, gcp adapter)
+  - `publisher/vibe_publisher/assets/{service.tmpl.yaml,platform_bootstrap_v2.sql,publisher_roles.sql}`
+  - `publisher/tests/fakes.py` (the REAL pipeline is executed against a recording fake)
   - `vibe-builder/` & `vibe-server/` plugin manifests and file trees
 
 3-Phase Verification Discipline per Theorem:
@@ -36,12 +37,19 @@ import z3
 THIS_DIR = Path(__file__).resolve().parent
 ROOT = THIS_DIR.parent
 sys.path.insert(0, str(THIS_DIR))
+PUBLISHER_DIR = ROOT / "publisher"
+sys.path.insert(0, str(PUBLISHER_DIR / "tests"))
+sys.path.insert(0, str(PUBLISHER_DIR))
 
 from vibe_lint import lint_service_manifest  # noqa: E402
 
 MAIN_TF_PATH = ROOT / "vibe-server" / "infra" / "terraform" / "main.tf"
-SERVICE_TMPL_PATH = ROOT / "vibe-builder" / "skills" / "vibe-express-shared" / "assets" / "service.tmpl.yaml"
-BOOTSTRAP_SQL_PATH = ROOT / "vibe-builder" / "skills" / "vibe-express-shared" / "assets" / "platform_bootstrap_v2.sql"
+VARIABLES_TF_PATH = ROOT / "vibe-server" / "infra" / "terraform" / "variables.tf"
+PUBLISHER_ASSETS_DIR = PUBLISHER_DIR / "vibe_publisher" / "assets"
+SERVICE_TMPL_PATH = PUBLISHER_ASSETS_DIR / "service.tmpl.yaml"
+BOOTSTRAP_SQL_PATH = PUBLISHER_ASSETS_DIR / "platform_bootstrap_v2.sql"
+PUBLISHER_ROLES_SQL_PATH = PUBLISHER_ASSETS_DIR / "publisher_roles.sql"
+GCP_ADAPTER_PATH = PUBLISHER_DIR / "vibe_publisher" / "gcp.py"
 
 
 @dataclass
@@ -92,6 +100,8 @@ def _render_sample_service_doc() -> dict:
         VPC_SUBNET="vibe-egress-us-west1",
         RESOURCE_ID="vibe--mayalin8a3f--dealdesk-radar",
         OWNER_SLUG="mayalin8a3f",
+        OWNER_LABEL="0123456789abcdef0123456789abcdef",
+        PUBLISHED_DAY="2026-12-03",
         APP_SLUG="dealdesk-radar",
         REGION="us-west1",
         RUNTIME_SA_EMAIL="vrt-mayalin8a3f-12345678@prj-vibe-factory.iam.gserviceaccount.com",
@@ -234,172 +244,251 @@ def verify_theorem_1_namespace_and_gcs_bijection() -> TheoremReport:
     s_sa.add(z3.Or(sa_id_len < 6, sa_id_len > 30))
     sa_bound_unsat = s_sa.check() == z3.unsat
 
+    # Phase 3C: the LIVE publisher naming derivation lands inside the proven grammar.
+    from vibe_lint import CANONICAL_NAME_RE
+    from vibe_publisher import naming as _naming
+
+    derived_ok = True
+    for email in ("maya.lin@acme.com", "1bob+x@acme.com", "a@acme.com", "x" * 60 + "@acme.com"):
+        for app in ("dealdesk-radar", "abc", "a" + "b" * 22 + "c"):
+            n = _naming.derive(email, app, project_id="prj-vibe-factory", region="us-west1", state_bucket="b")
+            derived_ok = derived_ok and bool(CANONICAL_NAME_RE.match(n.resource_id)) and len(n.runtime_sa_id) <= 30 \
+                and n.state_folder.endswith(f"/tenants/{n.owner_slug}/{app}/")
+
     elapsed = (time.perf_counter() - t0) * 1000
     return TheoremReport(
         theorem_id="T1",
         title="Exact RegExp + Unbounded Namespace Bijection, GCS Prefix & 30-Char SA Bound",
         theory="QF_SLIA (Exact DFA RegExp + Unbounded Length Trichotomy)",
-        artifact_link="formal-proofs/vibe_lint.py :: CANONICAL_NAME_RE + gcp_playbook.md",
+        artifact_link="publisher/vibe_publisher/{lint.py :: CANONICAL_NAME_RE, naming.py :: derive}",
         non_vacuous_ok=non_vacuous_ok,
         v1_counterexamples=counterexamples,
-        v2_unsat_proven=exact_re_unsat and sa_bound_unsat,
+        v2_unsat_proven=exact_re_unsat and sa_bound_unsat and derived_ok,
         elapsed_ms=elapsed,
     )
 
 
 # ============================================================================
-# THEOREM 2: Artifact-Coupled Transitive IAM `actAs` & CI Build Least Privilege
+# Shared helpers for the publisher-boundary theorems (T2, T11-T18)
+# ============================================================================
+def _tf_block(tf_text: str, rtype: str, name: str) -> str:
+    m = re.search(rf'resource\s+"{re.escape(rtype)}"\s+"{re.escape(name)}"\s*\{{(.*?)\n\}}', tf_text, re.S)
+    if not m:
+        raise RuntimeError(f"Missing {rtype}.{name} in main.tf")
+    return m.group(1)
+
+
+def _tf_blocks(tf_text: str) -> list[tuple[str, str, str]]:
+    return [(m.group(1), m.group(2), m.group(3))
+            for m in re.finditer(r'resource\s+"([a-z0-9_]+)"\s+"([a-z0-9_]+)"\s*\{(.*?)\n\}', tf_text, re.S)]
+
+
+def _fake_publish(cloud=None, email: str = "alice@acme.com", files: dict | None = None, **req):
+    """Runs the REAL pipeline against the recording FakeCloud, tagging calls with the active step."""
+    import asyncio
+
+    from fakes import GOOD_APP, SETTINGS, FakeCloud, make_bundle
+    from vibe_publisher import naming, uploads
+    from vibe_publisher.identity import Caller
+    from vibe_publisher.pipeline import PublishRequest, Publisher
+
+    cloud = cloud or FakeCloud()
+    who = Caller(email, naming.owner_slug(email), naming.owner_label(email))
+    upload_id = "d" * 32
+    cloud.objects[uploads.staging_object(who.owner_label, upload_id)] = make_bundle(files or GOOD_APP)
+    pub = Publisher(cloud, SETTINGS)
+
+    async def go() -> list[dict]:
+        events = []
+        async for e in pub.run(who, PublishRequest(app=req.pop("app", "team-tracker"), upload_id=upload_id, **req)):
+            if e.get("status") == "start":
+                cloud.current_step = e["step"]
+            events.append(e)
+        return events
+
+    return cloud, asyncio.run(go()), who
+
+
+def _find_owner_slug_collision() -> tuple[str, str]:
+    from vibe_publisher import naming
+
+    seen: dict[str, str] = {}
+    for i in range(200_000):
+        email = f"samesameprefix{i}@acme.com"
+        slug = naming.owner_slug(email)
+        if slug in seen:
+            return seen[slug], email
+        seen[slug] = email
+    raise RuntimeError("no 16-bit owner_slug collision found")
+
+
+def _live_housing_iam_facts() -> dict[str, object]:
+    from vibe_publisher.pipeline import RUNTIME_PROJECT_ROLES
+
+    tf = MAIN_TF_PATH.read_text(encoding="utf-8")
+    publisher_roles = _extract_tf_role_set(tf, "publisher_roles")
+    delegated = _tf_block(tf, "google_project_iam_member", "publisher_delegated_grants")
+    has_only = re.search(r"hasOnly\(\[(.*?)\]\)", delegated)
+    delegated_roles = set(re.findall(r"'(roles/[a-zA-Z0-9._-]+)'", has_only.group(1))) if has_only else set()
+    builder_storage = any(
+        "vibe_builder" in body and re.search(r'role\s*=\s*"roles/storage\.', body)
+        for _, _, body in _tf_blocks(tf)
+    )
+    human_project_roles = any(
+        rtype == "google_project_iam_member" and re.search(r'member\s*=\s*"(user|group|domain):', body)
+        for rtype, _, body in _tf_blocks(tf)
+    )
+    return {
+        "tf": tf,
+        "publisher_sa_admin": "roles/iam.serviceAccountAdmin" in publisher_roles,
+        "publisher_basic_roles": bool(publisher_roles & {"roles/owner", "roles/editor",
+                                                         "roles/resourcemanager.projectIamAdmin",
+                                                         "roles/iam.serviceAccountKeyAdmin"}),
+        "delegation_conditioned": "condition {" in delegated and delegated_roles == set(RUNTIME_PROJECT_ROLES),
+        "builder_storage": builder_storage,
+        "compute_deprivileged": bool(re.search(
+            r'resource\s+"google_project_default_service_accounts"[^}]*action\s*=\s*"DEPRIVILEGE"', tf, re.S)),
+        "public_invoker": ("allUsers" in tf) or ("allAuthenticatedUsers" in tf),
+        "human_project_roles": human_project_roles,
+        "sa_keys_disabled": "iam.disableServiceAccountKeyCreation" in tf,
+    }
+
+
+# 8-node housing IAM graph: humans, the publisher, the shared builder, two app runtimes,
+# the default compute SA, and the internet. Tenant Alice controls ALICE, VRT_A (her app code)
+# and BUILDER (her Dockerfile RUN steps execute as the shared builder during her build).
+ALICE, BOB, PUB, BUILDER, VRT_A, VRT_B, COMPUTE, INTERNET = range(8)
+R_A_DB, R_B_DB, R_A_GCS, R_B_GCS, R_A_SRC, R_B_SRC, R_PROJECT_IAM, R_A_RUN, R_B_RUN = range(9)
+_HUMANS, _SAS = (ALICE, BOB), (PUB, BUILDER, VRT_A, VRT_B, COMPUTE)
+_ALICE_CONTROLLED = (ALICE, VRT_A, BUILDER)
+
+
+def _housing_iam_graph(
+    *,
+    humans_project_act_as: bool,
+    publisher_sa_admin: bool,
+    builder_storage: bool,
+    compute_editor: bool,
+    publisher_unconditioned_iam_admin: bool,
+    public_invoker: bool,
+    sa_fallback: bool = True,
+) -> z3.Solver:
+    s = z3.Solver()
+    act1 = z3.Function("h_act1", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+    act2 = z3.Function("h_act2", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+    act4 = z3.Function("h_act4", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+    can_act = z3.Function("h_can_act", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+    can_access = z3.Function("h_can_access", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+
+    def edge(p1: int, p2: int) -> bool:
+        if p1 == p2:
+            return True
+        if humans_project_act_as and p1 in _HUMANS and p2 in _SAS:
+            return True
+        if publisher_sa_admin and p1 == PUB and p2 in (BUILDER, VRT_A, VRT_B, COMPUTE):
+            return True  # serviceAccountAdmin => can grant itself actAs on any SA
+        if sa_fallback and p1 in (VRT_A, VRT_B, BUILDER) and p2 == COMPUTE:
+            return True  # worst case: tenant code ends up running as the default compute SA
+        if compute_editor and p1 == COMPUTE and p2 in _SAS:
+            return True  # Editor includes iam.serviceAccounts.actAs
+        return False
+
+    n = range(8)
+    for a in n:
+        for b in n:
+            s.add(act1(a, b) == z3.BoolVal(edge(a, b)))
+    for lo, hi in ((act1, act2), (act2, act4), (act4, can_act)):  # R -> R^2 -> R^4 -> R^8 (exact closure)
+        for a in n:
+            for b in n:
+                s.add(hi(a, b) == z3.Or([z3.And(lo(a, m), lo(m, b)) for m in n]))
+
+    editor = compute_editor
+
+    def direct(p: int, r: int) -> bool:
+        if r in (R_A_DB, R_A_GCS):
+            return p in (VRT_A, PUB) or (p == COMPUTE and editor)
+        if r in (R_B_DB, R_B_GCS):
+            return p in (VRT_B, PUB) or (p == COMPUTE and editor)
+        if r == R_A_SRC:
+            return p in (ALICE, PUB) or (p == BUILDER and builder_storage) or (p == COMPUTE and editor)
+        if r == R_B_SRC:
+            return p in (BOB, PUB) or (p == BUILDER and builder_storage) or (p == COMPUTE and editor)
+        if r == R_PROJECT_IAM:
+            return p == PUB and publisher_unconditioned_iam_admin
+        if r == R_A_RUN:
+            return p == INTERNET and public_invoker
+        if r == R_B_RUN:
+            return p == INTERNET and public_invoker
+        return False
+
+    for o in n:
+        for r in range(9):
+            s.add(can_access(o, r) == z3.Or([z3.And(can_act(o, e), z3.BoolVal(direct(e, r))) for e in n]))
+    return s
+
+
+_H_CAN_ACT = z3.Function("h_can_act", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+_H_CAN_ACCESS = z3.Function("h_can_access", z3.IntSort(), z3.IntSort(), z3.BoolSort())
+
+
+def _live_graph_params(f: dict) -> dict[str, bool]:
+    return dict(
+        humans_project_act_as=bool(f["human_project_roles"]),
+        publisher_sa_admin=bool(f["publisher_sa_admin"]),
+        builder_storage=bool(f["builder_storage"]),
+        compute_editor=not f["compute_deprivileged"],
+        publisher_unconditioned_iam_admin=not f["delegation_conditioned"] or bool(f["publisher_basic_roles"]),
+        public_invoker=bool(f["public_invoker"]),
+    )
+
+
+# ============================================================================
+# THEOREM 2: Tenant-Runtime Isolation over the LIVE Housing IAM Graph (`main.tf`)
 # ============================================================================
 def verify_theorem_2_iam_and_ci_transitive_closure() -> TheoremReport:
     t0 = time.perf_counter()
     counterexamples: list[str] = []
+    f = _live_housing_iam_facts()
+    live = _live_graph_params(f)
 
-    tf_text = MAIN_TF_PATH.read_text(encoding="utf-8")
-    live_deployer_roles = _extract_tf_role_set(tf_text, "deployer_roles")
-    live_provisioner_roles = _extract_tf_role_set(tf_text, "provisioner_roles")
-    has_scoped_staging_folder = (
-        'resource "google_storage_managed_folder_iam_member" "deployer_staging_access"' in tf_text
-        and 'name          = "cloudbuild-staging/"' in tf_text
-    )
-    sa_keys_disabled = "iam.disableServiceAccountKeyCreation" in tf_text
-
-    MAYA, BOB, SA_MAYA, SA_BOB, SA_DEPLOYER, SA_PROV, SA_IAP, INTERNET = range(8)
-    R_MAYA_DB, R_BOB_DB, R_MAYA_GCS, R_BOB_GCS, R_CB_STAGING, R_MAYA_RUN, R_BOB_RUN = range(7)
-
-    def build_iam_graph(
-        deployer_roles: set[str],
-        provisioner_roles: set[str],
-        builder_project_wide_act_as: bool,
-        staging_folder_scoped: bool,
-    ) -> z3.Solver:
-        s = z3.Solver()
-        direct_act_as = z3.Function("direct_act_as", z3.IntSort(), z3.IntSort(), z3.BoolSort())
-        hop2_act_as = z3.Function("hop2_act_as", z3.IntSort(), z3.IntSort(), z3.BoolSort())
-        can_act_as = z3.Function("can_act_as", z3.IntSort(), z3.IntSort(), z3.BoolSort())
-        can_access = z3.Function("can_access", z3.IntSort(), z3.IntSort(), z3.BoolSort())
-        can_delete_cluster = z3.Function("can_delete_cluster", z3.IntSort(), z3.BoolSort())
-
-        deployer_has_proj_act_as = "roles/iam.serviceAccountUser" in deployer_roles
-        deployer_has_proj_storage = "roles/storage.objectAdmin" in deployer_roles
-        prov_has_proj_storage = "roles/storage.objectAdmin" in provisioner_roles
-        prov_has_alloydb_admin = "roles/alloydb.admin" in provisioner_roles
-
-        for p1 in range(8):
-            for p2 in range(8):
-                allowed = False
-                if p1 == p2:
-                    allowed = True
-                elif p1 in (MAYA, BOB) and p2 == SA_DEPLOYER:
-                    allowed = True
-                elif builder_project_wide_act_as and p1 in (MAYA, BOB) and p2 in (SA_MAYA, SA_BOB):
-                    allowed = True
-                elif (not builder_project_wide_act_as) and p1 == MAYA and p2 == SA_MAYA:
-                    allowed = True
-                elif (not builder_project_wide_act_as) and p1 == BOB and p2 == SA_BOB:
-                    allowed = True
-                elif p1 == SA_DEPLOYER and deployer_has_proj_act_as and p2 in (SA_MAYA, SA_BOB, SA_PROV):
-                    allowed = True
-                s.add(direct_act_as(p1, p2) if allowed else z3.Not(direct_act_as(p1, p2)))
-
-        # Repeated squaring (`R^2`, then `R^4` = exact transitive closure on 8-node reflexive graph!)
-        for p1 in range(8):
-            for p2 in range(8):
-                s.add(hop2_act_as(p1, p2) == z3.Or([z3.And(direct_act_as(p1, m), direct_act_as(m, p2)) for m in range(8)]))
-        for p1 in range(8):
-            for p2 in range(8):
-                s.add(can_act_as(p1, p2) == z3.Or([z3.And(hop2_act_as(p1, m), hop2_act_as(m, p2)) for m in range(8)]))
-
-        def direct_res_access(p: int, r: int) -> bool:
-            if r == R_MAYA_DB:
-                return p in (MAYA, SA_MAYA)
-            if r == R_BOB_DB:
-                return p in (BOB, SA_BOB)
-            if r == R_MAYA_GCS:
-                return p in (MAYA, SA_MAYA) or (p == SA_DEPLOYER and deployer_has_proj_storage) or (p == SA_PROV and prov_has_proj_storage)
-            if r == R_BOB_GCS:
-                return p in (BOB, SA_BOB) or (p == SA_DEPLOYER and deployer_has_proj_storage) or (p == SA_PROV and prov_has_proj_storage)
-            if r == R_CB_STAGING:
-                return p == SA_DEPLOYER and (staging_folder_scoped or deployer_has_proj_storage)
-            if r == R_MAYA_RUN:
-                return p == MAYA
-            if r == R_BOB_RUN:
-                return p == BOB
-            return False
-
-        for origin in range(8):
-            for res in range(7):
-                s.add(
-                    can_access(origin, res)
-                    == z3.Or([
-                        z3.And(can_act_as(origin, eff), z3.BoolVal(direct_res_access(eff, res)))
-                        for eff in range(8)
-                    ])
-                )
-            s.add(
-                can_delete_cluster(origin)
-                == z3.Or([
-                    z3.And(can_act_as(origin, eff), z3.BoolVal(eff == SA_PROV and prov_has_alloydb_admin))
-                    for eff in range(8)
-                ])
-            )
-
-        return s
-
-    # Phase 1: Non-vacuity on LIVE `main.tf` roles
-    s_nv = build_iam_graph(live_deployer_roles, live_provisioner_roles, False, has_scoped_staging_folder)
-    can_access_fn = z3.Function("can_access", z3.IntSort(), z3.IntSort(), z3.BoolSort())
-    s_nv.add(can_access_fn(MAYA, R_MAYA_DB), can_access_fn(MAYA, R_CB_STAGING), z3.BoolVal(sa_keys_disabled))
+    # Phase 1: Non-vacuity — the honest workflow is admitted on the live graph.
+    s_nv = _housing_iam_graph(**live)
+    s_nv.add(_H_CAN_ACCESS(VRT_A, R_A_DB), _H_CAN_ACCESS(VRT_A, R_A_GCS), _H_CAN_ACCESS(ALICE, R_A_SRC),
+             _H_CAN_ACCESS(PUB, R_B_DB), _H_CAN_ACCESS(PUB, R_B_SRC))
     non_vacuous_ok = s_nv.check() == z3.sat
 
-    # Phase 2A: V1 Project-wide `serviceAccountUser` on builders
-    s_v1a = build_iam_graph(live_deployer_roles, live_provisioner_roles, True, True)
-    s_v1a.add(can_access_fn(MAYA, R_BOB_DB))
-    if s_v1a.check() == z3.sat:
-        counterexamples.append(
-            "V1 Project-Wide Builder `actAs`: Maya attaches `RuntimeSA_Bob` to her Cloud Run service "
-            "and connects to `Bob_DB` + `Bob_GCS_Tenant_Folder`."
-        )
+    def cross_tenant() -> z3.BoolRef:
+        return z3.Or([_H_CAN_ACCESS(o, r) for o in _ALICE_CONTROLLED for r in (R_B_DB, R_B_GCS, R_B_SRC)])
 
-    # Phase 2B: Pre-hardened `sa-vibe-deployer` with project-wide `serviceAccountUser` + `storage.objectAdmin`!
-    overpriv_deployer = {"roles/artifactregistry.writer", "roles/storage.objectAdmin", "roles/iam.serviceAccountUser"}
-    overpriv_prov = {"roles/alloydb.admin", "roles/storage.objectAdmin"}
-    s_v1b = build_iam_graph(overpriv_deployer, overpriv_prov, False, False)
-    can_del_fn = z3.Function("can_delete_cluster", z3.IntSort(), z3.BoolSort())
-    s_v1b.add(z3.And(can_access_fn(MAYA, R_BOB_GCS), can_del_fn(MAYA)))
-    if s_v1b.check() == z3.sat:
-        counterexamples.append(
-            "V1 Overprivileged CI Builder Escalation (`Builder -> sa-vibe-deployer -> sa-vibe-provisioner`): "
-            "Malicious Dockerfile step running as `sa-vibe-deployer` reads `Bob_GCS_Tenant_Folder` and "
-            "transitively `actAs` `sa-vibe-provisioner` to delete victim AlloyDB clusters!"
-        )
+    # Phase 2: V1 designs.
+    v1_cases = [
+        ({**live, "humans_project_act_as": True},
+         "V1 Project-Wide Builder `actAs`: Alice attaches `vrt-bob` to a service she deploys and reads Bob's DB."),
+        ({**live, "builder_storage": True},
+         "V1 Shared Staging Read (old `cloudbuild-staging/` grant): Alice's Dockerfile `RUN` step, executing as the "
+         "shared builder SA, downloads Bob's uploaded source bundle."),
+        ({**live, "compute_editor": True},
+         "V1 Default Compute SA (Editor) + SA fallback: tenant code running as the default compute SA reads "
+         "Bob's tenant folder and database."),
+    ]
+    for params, msg in v1_cases:
+        s = _housing_iam_graph(**params)
+        s.add(cross_tenant())
+        if s.check() == z3.sat:
+            counterexamples.append(msg)
 
-    # Phase 3: Prove `UNSAT` directly over LIVE `vibe-server/infra/terraform/main.tf`!
-    s_v2 = build_iam_graph(live_deployer_roles, live_provisioner_roles, False, has_scoped_staging_folder)
-    can_act_fn = z3.Function("can_act_as", z3.IntSort(), z3.IntSort(), z3.BoolSort())
-    breach_v2 = z3.Or(
-        z3.Not(z3.BoolVal(sa_keys_disabled)),
-        can_access_fn(MAYA, R_BOB_DB),
-        can_access_fn(MAYA, R_BOB_GCS),
-        can_access_fn(BOB, R_MAYA_DB),
-        can_access_fn(BOB, R_MAYA_GCS),
-        can_access_fn(SA_DEPLOYER, R_MAYA_GCS),
-        can_access_fn(SA_DEPLOYER, R_BOB_GCS),
-        can_act_fn(MAYA, SA_BOB),
-        can_act_fn(MAYA, SA_PROV),
-        can_act_fn(SA_DEPLOYER, SA_PROV),
-        can_del_fn(MAYA),
-        can_access_fn(INTERNET, R_MAYA_RUN),
-        can_access_fn(INTERNET, R_BOB_RUN),
-    )
-    s_v2.add(breach_v2)
+    # Phase 3: UNSAT on the live graph (assuming the worst-case SA fallback edge).
+    s_v2 = _housing_iam_graph(**live)
+    s_v2.add(z3.Or(cross_tenant(), _H_CAN_ACCESS(INTERNET, R_A_RUN), _H_CAN_ACCESS(INTERNET, R_B_RUN),
+                   z3.Not(z3.BoolVal(bool(f["sa_keys_disabled"])))))
     v2_unsat = s_v2.check() == z3.unsat
 
     elapsed = (time.perf_counter() - t0) * 1000
     return TheoremReport(
         theorem_id="T2",
-        title="Artifact-Coupled Transitive IAM `actAs` & CI Builder Isolation (`main.tf`)",
-        theory="QF_FD (Fixed-Point 4-Hop Relational Transitive Closure)",
-        artifact_link="vibe-server/infra/terraform/main.tf :: deployer_roles, provisioner_roles",
+        title="Tenant-Runtime Isolation over the Live Housing IAM Graph (8-node exact closure)",
+        theory="QF_UF Relational Transitive Closure (R^8 by repeated squaring)",
+        artifact_link="main.tf :: publisher_roles, builder_push/builder_logs, default SA DEPRIVILEGE",
         non_vacuous_ok=non_vacuous_ok,
         v1_counterexamples=counterexamples,
         v2_unsat_proven=v2_unsat,
@@ -786,7 +875,7 @@ def verify_theorem_4_postgres_ddl_dml_shield() -> TheoremReport:
         theorem_id="T4",
         title="Symbolic-N PostgreSQL 18 DDL/DML Shield (15^4 = 50,625 Traces, Arbitrary N >= 5)",
         theory="QF_LIA Symbolic Bounded Model Checking",
-        artifact_link="vibe-builder/skills/vibe-express-shared/assets/platform_bootstrap_v2.sql (V2.2)",
+        artifact_link="publisher/vibe_publisher/assets/platform_bootstrap_v2.sql (V2.2)",
         non_vacuous_ok=non_vacuous_ok,
         v1_counterexamples=counterexamples,
         v2_unsat_proven=v2_unsat,
@@ -809,8 +898,8 @@ def verify_theorem_5_connection_cap() -> TheoremReport:
     tmpl_max_scale = int(svc_doc["spec"]["template"]["metadata"]["annotations"]["autoscaling.knative.dev/maxScale"])
     app_env = {e["name"]: e["value"] for e in svc_doc["spec"]["template"]["spec"]["containers"][0]["env"]}
     tmpl_pool_max = int(app_env["VIBE_DB_POOL_MAX"])
-    sql_text = BOOTSTRAP_SQL_PATH.read_text(encoding="utf-8")
-    has_role_limit_120 = "CONNECTION LIMIT 120" in sql_text
+    roles_sql = PUBLISHER_ROLES_SQL_PATH.read_text(encoding="utf-8")
+    has_role_limit_120 = "ALTER ROLE __RUNTIME_ROLE__ CONNECTION LIMIT 120;" in roles_sql
 
     # Phase 1: Non-vacuity on live `service.tmpl.yaml` (`10 * 10 = 100 <= 120 < 197`)
     s_nv = z3.Solver()
@@ -862,7 +951,7 @@ def verify_theorem_5_connection_cap() -> TheoremReport:
         theorem_id="T5",
         title="2-Container AlloyDB Express `max_connections = 200` Storm & Starvation Immunity",
         theory="QF_NIA / QF_LIA Capacity & 1-Fault Role Quota Arithmetic",
-        artifact_link="service.tmpl.yaml (10*10=100) + vibe_lint.py + platform_bootstrap_v2.sql (LIMIT 120)",
+        artifact_link="service.tmpl.yaml (10*10=100) + lint.py + publisher_roles.sql (LIMIT 120)",
         non_vacuous_ok=non_vacuous_ok,
         v1_counterexamples=counterexamples,
         v2_unsat_proven=v2_unsat,
@@ -1175,7 +1264,7 @@ def verify_theorem_8_iap_pooled_rls_and_gcs_isolation() -> TheoremReport:
         theorem_id="T8",
         title="IAP Header Binding, Pooled `set_config(..., true)` `FORCE RLS` & GCS Asset Isolation",
         theory="QF_LIA Multi-Transaction Connection-Pool Interleaving",
-        artifact_link="vibe-express-shared/SKILL.md :: Section 2.2-2.3 + vibe_lint.py :: SESSION_GUC_POOL_BLEED",
+        artifact_link="vibe-publish/references/runtime_contract.md + lint.py :: SESSION_GUC_POOL_BLEED",
         non_vacuous_ok=non_vacuous_ok,
         v1_counterexamples=counterexamples,
         v2_unsat_proven=v2_unsat,
@@ -1352,6 +1441,697 @@ def verify_theorem_10_dual_plugin_supply_chain_boundary() -> TheoremReport:
     )
 
 
+# ============================================================================
+# THEOREM 11: Caller Identity = the Token Cloud Run Validated (header precedence)
+# ============================================================================
+def verify_theorem_11_publisher_identity_binding() -> TheoremReport:
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+    from fakes import SETTINGS, make_token
+    from vibe_publisher import identity
+
+    tf = MAIN_TF_PATH.read_text(encoding="utf-8")
+    pub_block = _tf_block(tf, "google_cloud_run_v2_service", "publisher")
+    variables_tf = VARIABLES_TF_PATH.read_text(encoding="utf-8")
+    live_xs_first = identity.HEADER_PRECEDENCE == ("x-serverless-authorization", "authorization")
+    live_iam_gate = (
+        bool(re.search(r"invoker_iam_disabled\s*=\s*false", pub_block))
+        and "allUsers" not in tf and "allAuthenticatedUsers" not in tf
+        and "^(user|group|domain):" in variables_tf
+    )
+
+    ATTACKER, VICTIM = 2, 1
+
+    def model(xs_first: bool, iam_gate: bool) -> tuple[z3.Solver, z3.BoolRef]:
+        s = z3.Solver()
+        has_xs, has_auth, xs_genuine, auth_genuine = z3.Bools("has_xs has_auth xs_genuine auth_genuine")
+        xs_id, auth_id = z3.Ints("xs_id auth_id")
+        # The attacker can only hold genuine Google-signed tokens for their own identity.
+        s.add(z3.Implies(xs_genuine, xs_id == ATTACKER), z3.Implies(auth_genuine, auth_id == ATTACKER))
+        s.add(z3.Or(has_xs, has_auth))
+        # Cloud Run validates X-Serverless-Authorization when present, else Authorization.
+        validated_genuine = z3.If(has_xs, xs_genuine, auth_genuine)
+        admitted = z3.Or(z3.Not(z3.BoolVal(iam_gate)), validated_genuine)
+        # The container sees SIGNATURE_REMOVED tokens: it cannot tell genuine from forged.
+        app_reads_xs = z3.If(z3.BoolVal(xs_first), has_xs, z3.Not(has_auth))
+        derived = z3.If(app_reads_xs, xs_id, auth_id)
+        return s, z3.And(admitted, derived == VICTIM)
+
+    s_nv, _ = model(live_xs_first, live_iam_gate)
+    honest = z3.Bools("has_xs has_auth xs_genuine auth_genuine")
+    s_nv.add(honest[1], z3.Not(honest[0]), honest[3])
+    non_vacuous_ok = s_nv.check() == z3.sat
+
+    s1, b1 = model(False, True)
+    s1.add(b1)
+    if s1.check() == z3.sat:
+        counterexamples.append(
+            "V1 Authorization-First Precedence: attacker sends their own valid token in "
+            "`X-Serverless-Authorization` (validated by Cloud Run) plus a forged unsigned JWT for the victim "
+            "in `Authorization`; the app reads the forgery and publishes as the victim."
+        )
+    s2, b2 = model(True, False)
+    s2.add(b2)
+    if s2.check() == z3.sat:
+        counterexamples.append(
+            "V1 Public Publisher (`invoker_iam_disabled` / allUsers): no platform validation, so a hand-made "
+            "`SIGNATURE_REMOVED_BY_GOOGLE` token naming the victim is accepted."
+        )
+
+    s_v2, b_v2 = model(live_xs_first, live_iam_gate)
+    s_v2.add(b_v2)
+    symbolic_unsat = s_v2.check() == z3.unsat
+
+    # Concrete coupling against identity.py.
+    kw = dict(allowed_domains=SETTINGS.allowed_domains, allowed_audiences=SETTINGS.allowed_audiences, now=1.8e9)
+    concrete_ok = identity.caller_from_headers(
+        [("x-serverless-authorization", f"Bearer {make_token('mallory@acme.com')}"),
+         ("authorization", f"Bearer {make_token('victim@acme.com')}")], **kw).email == "mallory@acme.com"
+    for bad in (
+        [("authorization", f"Bearer {make_token()}"), ("authorization", f"Bearer {make_token('v@acme.com')}")],
+        [("x-serverless-authorization", "Basic x"), ("authorization", f"Bearer {make_token()}")],
+        [("authorization", f"Bearer {make_token('bot@p.iam.gserviceaccount.com', hd=None)}")],
+    ):
+        try:
+            identity.caller_from_headers(bad, **kw)
+            concrete_ok = False
+        except identity.AuthError:
+            pass
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T11",
+        title="Publisher Caller Identity Is Exactly the Cloud-Run-Validated Token",
+        theory="QF_LIA Header-Precedence Model + Concrete identity.py Coupling",
+        artifact_link="publisher/vibe_publisher/identity.py :: HEADER_PRECEDENCE + main.tf invoker_iam_disabled",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=symbolic_unsat and concrete_ok and live_xs_first and live_iam_gate,
+        elapsed_ms=elapsed,
+    )
+
+
+# ============================================================================
+# THEOREM 12: No Cross-Owner Overwrite (128-bit label anchor vs 16-bit slug)
+# ============================================================================
+def verify_theorem_12_no_cross_owner_overwrite() -> TheoremReport:
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+    from fakes import SETTINGS, FakeCloud
+    from vibe_publisher import naming
+    from vibe_publisher.identity import Caller
+    from vibe_publisher.pipeline import OwnershipError, assert_owner
+
+    slug = z3.Function("slug16", z3.IntSort(), z3.BitVecSort(16))
+    label = z3.Function("label128", z3.IntSort(), z3.BitVecSort(128))
+    NONE = 0
+
+    def model(name_based: bool, orphan_check: bool, race_reget: bool, deploy_recheck: bool):
+        s = z3.Solver()
+        caller, cl_before, svc_claim, svc_deploy, racer = z3.Ints("caller cl_before svc_claim svc_deploy racer")
+        lost_race = z3.Bool("lost_race")
+        s.add(caller > 0, racer > 0, racer != caller)
+        for e in (cl_before, svc_claim, svc_deploy):
+            s.add(e >= 0)
+        emails = [caller, cl_before, svc_claim, svc_deploy, racer]
+        # Collision resistance of the 128-bit label (explicit assumption), NOT of the 16-bit slug.
+        for i, a in enumerate(emails):
+            for b in emails[i + 1:]:
+                s.add(z3.Implies(z3.And(a > 0, b > 0, label(a) == label(b)), a == b))
+
+        def owns(e):
+            return (slug(e) == slug(caller)) if name_based else (label(e) == label(caller))
+
+        cluster_owner = z3.If(cl_before != NONE, cl_before, z3.If(lost_race, racer, caller))
+        claim_cluster_ok = z3.If(cl_before != NONE, owns(cl_before),
+                                 z3.If(lost_race, owns(racer) if race_reget else z3.BoolVal(True), z3.BoolVal(True)))
+        claim_svc_ok = z3.Or(svc_claim == NONE, owns(svc_claim)) if orphan_check else z3.BoolVal(True)
+        claim_ok = z3.And(claim_cluster_ok, claim_svc_ok)
+        deploy_ok = z3.And(claim_ok, z3.Or(svc_deploy == NONE, owns(svc_deploy)) if deploy_recheck else claim_ok)
+        breach = z3.Or(
+            z3.And(claim_ok, cluster_owner != caller),
+            z3.And(deploy_ok, svc_deploy != NONE, svc_deploy != caller),
+            # Squat: claiming a name whose live service belongs to someone else locks them out of it.
+            z3.And(claim_ok, cl_before == NONE, svc_claim != NONE, svc_claim != caller),
+        )
+        return s, breach
+
+    s_nv, _ = model(False, True, True, True)
+    s_nv.add(z3.Int("cl_before") == 0, z3.Int("svc_claim") == 0, z3.Int("svc_deploy") == 0, z3.Not(z3.Bool("lost_race")))
+    non_vacuous_ok = s_nv.check() == z3.sat
+
+    for flags, msg in (
+        ((True, True, True, True), "V1 Name-Based Ownership: two emails with equal 16-bit `owner_slug` derive the same "
+                                   "`vibe--<slug>--<app>`; 'the name resolves to me' lets the second user overwrite the first's app."),
+        ((False, True, True, False), "V1 No Deploy-Time Re-check: a service created after the claim (orphan/race) is "
+                                     "replaced by the caller's revision."),
+        ((False, True, False, True), "V1 Create-Race Without Re-read: losing `create_cluster` to a racer and proceeding "
+                                     "binds the caller's app to the racer's database."),
+        ((False, False, True, True), "V1 No Orphan-Service Check: a colliding caller creates a cluster under a name whose "
+                                     "service (cluster since deleted) belongs to someone else, permanently locking the owner out."),
+    ):
+        s, b = model(*flags)
+        s.add(b)
+        if s.check() == z3.sat:
+            counterexamples.append(msg)
+
+    # Couple every model flag to an observed behaviour of the REAL pipeline (FakeCloud probes).
+    a, b = _find_owner_slug_collision()
+    va, vb = (Caller(e, naming.owner_slug(e), naming.owner_label(e)) for e in (a, b))
+    try:
+        assert_owner({"vibe_owner_id": va.owner_label, "vibe_owner": va.owner_slug}, vb)
+        live_name_based = True
+    except OwnershipError:
+        live_name_based = False
+    rid = naming.derive(a, "team-tracker", project_id=SETTINGS.project_id, region=SETTINGS.region,
+                        state_bucket=SETTINGS.state_bucket).resource_id
+
+    orphan = FakeCloud()
+    orphan.services[rid] = {"name": rid, "labels": {"vibe_owner_id": vb.owner_label}}
+    _, ev, _ = _fake_publish(cloud=orphan, email=a)
+    live_orphan_check = ev[-1].get("http_status") == 403 and orphan.mutations() == []
+
+    class RacingCloud(FakeCloud):
+        async def create_cluster(self, resource_id, labels):  # racer wins between get and create
+            self.clusters.setdefault(resource_id, {"name": resource_id, "labels": {"vibe_owner_id": vb.owner_label}})
+            return await super().create_cluster(resource_id, labels)
+
+    racing = RacingCloud()
+    _, ev, _ = _fake_publish(cloud=racing, email=a)
+    live_race_reget = ev[-1].get("http_status") == 403 and "ensure_db_users" not in racing.names()
+
+    hijack = FakeCloud()
+    hijack.on_before_deploy = lambda c: c.services.__setitem__(rid, {"name": rid, "labels": {"vibe_owner_id": vb.owner_label}})
+    _, ev, _ = _fake_publish(cloud=hijack, email=a)
+    live_deploy_recheck = ev[-1].get("http_status") == 403 and "deploy_service" not in hijack.names()
+
+    s_v2, b_v2 = model(live_name_based, live_orphan_check, live_race_reget, live_deploy_recheck)
+    s_v2.add(b_v2)
+    symbolic_unsat = s_v2.check() == z3.unsat
+
+    # Concrete: a REAL 16-bit slug collision cannot take over (label check + zero mutations).
+    concrete_ok = naming.owner_slug(a) == naming.owner_slug(b) and naming.owner_label(a) != naming.owner_label(b)
+    victim_cloud, _, _ = _fake_publish(email=a)
+    attacker_cloud = FakeCloud()
+    attacker_cloud.clusters = dict(victim_cloud.clusters)
+    attacker_cloud.services = dict(victim_cloud.services)
+    _, events, _ = _fake_publish(cloud=attacker_cloud, email=b)
+    concrete_ok = concrete_ok and events[-1].get("http_status") == 403 and attacker_cloud.mutations() == []
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T12",
+        title="No Cross-Owner Overwrite: Immutable 128-bit `vibe_owner_id` Anchor (+ real slug collision)",
+        theory="QF_UFBV (uninterpreted hashes) + Concrete Collision Brute-Force",
+        artifact_link="publisher/vibe_publisher/{naming.py, pipeline.py :: assert_owner, _step_claim_ownership, _step_deploy}",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=symbolic_unsat and concrete_ok,
+        elapsed_ms=elapsed,
+    )
+
+
+# ============================================================================
+# THEOREM 13: Upload Confinement (server-minted staging paths + safe extraction)
+# ============================================================================
+def verify_theorem_13_upload_confinement() -> TheoremReport:
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+    import tarfile
+    import tempfile
+
+    from fakes import make_bundle
+    from vibe_publisher import naming, uploads
+
+    hexre = z3.Union(z3.Range("0", "9"), z3.Range("a", "f"))
+    root = z3.StringVal(uploads.STAGING_ROOT)
+
+    def path(lbl, uid):
+        return z3.Concat(root, lbl, z3.StringVal("/"), uid, z3.StringVal(".tgz"))
+
+    l1, l2, i1, i2 = z3.Strings("l1 l2 i1 i2")
+
+    def hex32(x):
+        return z3.And(z3.InRe(x, z3.Star(hexre)), z3.Length(x) == 32)
+
+    s_nv = z3.Solver()
+    s_nv.add(hex32(l1), hex32(i1), z3.PrefixOf(z3.Concat(root, l1, z3.StringVal("/")), path(l1, i1)))
+    non_vacuous_ok = s_nv.check() == z3.sat
+
+    # V1: old shared `cloudbuild-staging/` folder with client-chosen object names.
+    rel = z3.String("rel")
+    s_v1 = z3.Solver()
+    s_v1.add(hex32(l1), hex32(l2), l1 != l2,
+             z3.PrefixOf(z3.Concat(root, l2, z3.StringVal("/")), z3.Concat(root, rel)))
+    if s_v1.check() == z3.sat:
+        counterexamples.append(
+            "V1 Client-Chosen Staging Object: any builder with write access to the shared staging folder "
+            "can name `cloudbuild-staging/<victim>/...` and overwrite or read a victim's bundle."
+        )
+    # V1b: unfiltered tar extraction (member names unrestricted).
+    member = z3.String("member")
+    s_v1b = z3.Solver()
+    s_v1b.add(z3.Or(z3.PrefixOf(z3.StringVal("../"), member), z3.PrefixOf(z3.StringVal("/"), member)))
+    if s_v1b.check() == z3.sat:
+        counterexamples.append("V1 Tar-Slip: an unfiltered `extractall` writes `../` or absolute members outside the bundle root.")
+
+    # Hardened: every component is fixed-length, so the object path is a fixed-layout byte string
+    # `STAGING_ROOT ++ label[32] ++ "/" ++ id[32] ++ ".tgz"`. A positional QF_BV encoding is exact
+    # here and decides in milliseconds (the equivalent QF_S word-equation query takes ~45 s).
+    hex_codes = [ord(c) for c in "0123456789abcdef"]
+
+    def sym_hex(name):
+        chars = [z3.BitVec(f"{name}_{k}", 8) for k in range(32)]
+        return chars, [z3.Or([ch == h for h in hex_codes]) for ch in chars]
+
+    def const_bytes(s):
+        return [z3.BitVecVal(ord(c), 8) for c in s]
+
+    def bv_path(lbl_chars, id_chars):
+        return const_bytes(uploads.STAGING_ROOT) + lbl_chars + const_bytes("/") + id_chars + const_bytes(".tgz")
+
+    bl1, c1 = sym_hex("l1")
+    bl2, c2 = sym_hex("l2")
+    bi1, c3 = sym_hex("i1")
+    bi2, c4 = sym_hex("i2")
+    p1, p2 = bv_path(bl1, bi1), bv_path(bl2, bi2)
+    victim_prefix = const_bytes(uploads.STAGING_ROOT) + bl2 + const_bytes("/")
+    dot = z3.BitVecVal(ord("."), 8)
+    s_v2 = z3.Solver()
+    s_v2.add(*(c1 + c2 + c3 + c4), z3.Or([a != b for a, b in zip(bl1, bl2)]))
+    s_v2.add(z3.Or(
+        z3.And([a == b for a, b in zip(p1, p2)]),
+        z3.And([a == b for a, b in zip(victim_prefix, p1)]),
+        z3.Or([z3.And(p1[k] == dot, p1[k + 1] == dot) for k in range(len(p1) - 1)]),
+    ))
+    symbolic_unsat = s_v2.check() == z3.unsat
+    s_nv_bv = z3.Solver()
+    s_nv_bv.add(*(c1 + c2 + c3 + c4), z3.Or([a != b for a, b in zip(bl1, bl2)]))
+    non_vacuous_ok = non_vacuous_ok and s_nv_bv.check() == z3.sat
+
+    concrete_ok = (
+        uploads.UPLOAD_ID_RE.pattern == r"^[0-9a-f]{32}$"
+        and naming.OWNER_LABEL_RE.pattern == r"^[0-9a-f]{32}$"
+        and uploads.UPLOAD_ID_RE.match(uploads.new_upload_id()) is not None
+    )
+    lbl = naming.owner_label("alice@acme.com")
+    for bad in ("../" + "a" * 29, "a" * 31 + "/", "A" * 32, "%2e%2e" + "a" * 26, "a" * 33):
+        try:
+            uploads.staging_object(lbl, bad)
+            concrete_ok = False
+        except uploads.UploadError:
+            pass
+    tmp = Path(tempfile.mkdtemp())
+    link = tarfile.TarInfo("link")
+    link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+    for extra in ([tarfile.TarInfo("../escape")], [tarfile.TarInfo("/abs")], [link]):
+        arc = tmp / "b.tgz"
+        arc.write_bytes(make_bundle({"Dockerfile": "FROM x"}, extra=extra))
+        try:
+            uploads.safe_extract(arc, tmp / "out")
+            concrete_ok = False
+        except uploads.UploadError:
+            pass
+    cloud, _, who = _fake_publish(dry_run=True)
+    concrete_ok = concrete_ok and all(
+        kw["path"].startswith(f"{uploads.STAGING_ROOT}{who.owner_label}/")
+        for c, kw in cloud.calls if c in ("object_exists", "download_object"))
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T13",
+        title="Upload Confinement: Server-Minted `cloudbuild-staging/<label>/<id>.tgz` + Safe Extraction",
+        theory="QF_S (non-vacuity, V1) + QF_BV Positional Path Model (V2) + Concrete Tar-Slip Fuzz",
+        artifact_link="publisher/vibe_publisher/uploads.py :: staging_object, safe_extract",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=symbolic_unsat and concrete_ok,
+        elapsed_ms=elapsed,
+    )
+
+
+# ============================================================================
+# THEOREM 14: Build Sandbox (no staging reads, linted-bytes binding, digest-only deploy)
+# ============================================================================
+def verify_theorem_14_build_sandbox() -> TheoremReport:
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+    import hashlib
+
+    from fakes import GOOD_APP, SETTINGS, make_bundle
+    from vibe_publisher import naming
+    from vibe_publisher.render import ManifestPolicyError, render_manifest
+
+    f = _live_housing_iam_facts()
+    gcp_src = GCP_ADAPTER_PATH.read_text(encoding="utf-8")
+    live_sha_pinned = "sha256sum -c" in gcp_src and "SRC_SHA256" in gcp_src
+
+    REJECT = -1
+
+    def model(builder_storage: bool, sha_pinned: bool, by_digest: bool):
+        s = z3.Solver()
+        linted, uploaded_at_build, own_digest, tag_head = z3.Ints("linted uploaded_at_build own_digest tag_head")
+        s.add(linted >= 0, uploaded_at_build >= 0, own_digest >= 0, tag_head >= 0)
+        built = z3.If(z3.BoolVal(sha_pinned), z3.If(uploaded_at_build == linted, linted, REJECT), uploaded_at_build)
+        deployed = z3.If(z3.BoolVal(by_digest), own_digest, tag_head)  # anyone with repo write moves tags
+        breach = z3.Or(
+            z3.BoolVal(builder_storage),                        # Alice's RUN step reads Bob's staged source
+            z3.And(built != REJECT, built != linted),           # bytes swapped after the lint gate
+            deployed != own_digest,                              # Bob's deploy runs Alice's pushed tag
+        )
+        return s, breach
+
+    s_nv, _ = model(f["builder_storage"], live_sha_pinned, True)
+    s_nv.add(z3.Int("uploaded_at_build") == z3.Int("linted"))
+    non_vacuous_ok = s_nv.check() == z3.sat
+
+    for flags, msg in (
+        ((True, True, True), "V1 Builder Staging Read: shared builder SA with `cloudbuild-staging/` read lets one tenant's "
+                             "build exfiltrate every other tenant's source."),
+        ((False, False, True), "V1 Lint-Then-Reupload TOCTOU: the signed PUT URL is still valid after `dry_run` lint; "
+                               "re-uploading swaps unlinted bytes into the build."),
+        ((False, True, False), "V1 Tag-Based Deploy: the repo-wide `artifactregistry.writer` lets Alice's build push "
+                               "`vibe--bob--app:latest`; Bob's next tag-based deploy runs Alice's code."),
+    ):
+        s, b = model(*flags)
+        s.add(b)
+        if s.check() == z3.sat:
+            counterexamples.append(msg)
+
+    s_v2, b_v2 = model(f["builder_storage"], live_sha_pinned, True)
+    s_v2.add(b_v2)
+    symbolic_unsat = s_v2.check() == z3.unsat
+
+    cloud, events, who = _fake_publish()
+    build = [kw for c, kw in cloud.calls if c == "build_image"]
+    concrete_ok = (
+        events[-1]["status"] == "done"
+        and len(build) == 1
+        and build[0]["source_sha256"] == hashlib.sha256(make_bundle(GOOD_APP)).hexdigest()
+    )
+    names = naming.derive(who.email, "team-tracker", project_id=SETTINGS.project_id, region=SETTINGS.region,
+                          state_bucket=SETTINGS.state_bucket)
+    try:
+        render_manifest(names, SETTINGS, f"{names.image}:latest", "2026-12-03")
+        concrete_ok = False
+    except ManifestPolicyError:
+        pass
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T14",
+        title="Build Sandbox: Zero Builder Storage, sha256-Pinned Sources, Digest-Only Deploys",
+        theory="QF_LIA Byte-Identity Model + main.tf / gcp.py / FakeCloud Coupling",
+        artifact_link="main.tf :: sa-vibe-builder + gcp.py :: build_image + pipeline.py :: _step_build_image",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=symbolic_unsat and concrete_ok and live_sha_pinned and not f["builder_storage"],
+        elapsed_ms=elapsed,
+    )
+
+
+# ============================================================================
+# THEOREM 15: actAs / Privilege-Escalation Closure (nothing reaches project IAM)
+# ============================================================================
+def verify_theorem_15_escalation_closure() -> TheoremReport:
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+    f = _live_housing_iam_facts()
+    live = _live_graph_params(f)
+
+    def breach() -> z3.BoolRef:
+        return z3.Or(
+            *[_H_CAN_ACT(h, sa) for h in _HUMANS for sa in _SAS],          # humans actAs nothing
+            *[_H_CAN_ACT(o, PUB) for o in _ALICE_CONTROLLED],              # tenant code never becomes the publisher
+            _H_CAN_ACT(VRT_A, VRT_B), _H_CAN_ACT(BUILDER, VRT_B),
+            *[_H_CAN_ACCESS(o, R_PROJECT_IAM) for o in range(8)],          # nobody (incl. publisher) reaches Owner
+        )
+
+    s_nv = _housing_iam_graph(**live)
+    s_nv.add(_H_CAN_ACT(PUB, VRT_A), _H_CAN_ACT(PUB, BUILDER))  # the publisher can operate per-app SAs
+    non_vacuous_ok = s_nv.check() == z3.sat
+
+    for params, msg in (
+        ({**live, "publisher_unconditioned_iam_admin": True},
+         "V1 Unconditioned `projectIamAdmin` on the publisher: one publisher bug grants `roles/owner` to anyone."),
+        ({**live, "humans_project_act_as": True},
+         "V1 Humans With Project `serviceAccountUser`: a builder impersonates `sa-vibe-publisher` directly."),
+        ({**live, "compute_editor": True},
+         "V1 Editor-Holding Default Compute SA: tenant code falling back to it can `actAs` every per-app runtime SA."),
+    ):
+        s = _housing_iam_graph(**params)
+        s.add(breach())
+        if s.check() == z3.sat:
+            counterexamples.append(msg)
+
+    s_v2 = _housing_iam_graph(**live)
+    s_v2.add(breach())
+    v2_unsat = (s_v2.check() == z3.unsat and bool(f["delegation_conditioned"]) and not f["publisher_basic_roles"]
+                and bool(f["sa_keys_disabled"]))
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T15",
+        title="actAs & Escalation Closure: Humans Impersonate Nothing; Nothing Reaches Project IAM",
+        theory="QF_UF Transitive Closure + Conditional-Grant Coupling (hasOnly == RUNTIME_PROJECT_ROLES)",
+        artifact_link="main.tf :: publisher_delegated_grants, deprivilege + pipeline.py :: RUNTIME_PROJECT_ROLES",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=v2_unsat,
+        elapsed_ms=elapsed,
+    )
+
+
+# ============================================================================
+# THEOREM 16: Gate Ordering (lint + ownership precede every mutation)
+# ============================================================================
+def verify_theorem_16_gate_ordering() -> TheoremReport:
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+    from fakes import GOOD_APP
+    from vibe_publisher.pipeline import DRY_RUN_LAST_STEP, PIPELINE_STEPS, READ_ONLY_STEPS
+
+    happy, events, _ = _fake_publish(share="team", import_mode="seed",
+                                     files={**GOOD_APP, "seed/items.jsonl": '{"title": "x"}\n'})
+    live_mut = happy.mutating_steps()
+    live_ok_run = events[-1]["status"] == "done"
+    pos = {s: i for i, s in enumerate(PIPELINE_STEPS)}
+
+    def model(order: dict[str, int], mutating: set[str]):
+        s = z3.Solver()
+        lint_ok, owner_ok, dry_run = z3.Bools("lint_ok owner_ok dry_run")
+        reached = {}
+        for st, i in order.items():
+            gates = []
+            if order["lint_bundle"] < i:
+                gates.append(lint_ok)
+            if order["claim_ownership"] < i:
+                gates.append(owner_ok)
+            if order[DRY_RUN_LAST_STEP] < i:
+                gates.append(z3.Not(dry_run))
+            reached[st] = z3.And(gates) if gates else z3.BoolVal(True)
+        # The claim step itself mutates only after its own ownership check passes.
+        mutation = z3.Or([z3.And(reached[st], owner_ok) if st == "claim_ownership" else reached[st]
+                          for st in mutating] or [z3.BoolVal(False)])
+        breach = z3.And(mutation, z3.Or(z3.Not(lint_ok), z3.Not(owner_ok), dry_run))
+        return s, breach, mutation, (lint_ok, owner_ok, dry_run)
+
+    s_nv, _, mut, (lo, oo, dr) = model(pos, live_mut)
+    s_nv.add(mut, lo, oo, z3.Not(dr))
+    non_vacuous_ok = s_nv.check() == z3.sat and live_ok_run and bool(live_mut)
+
+    v1_order = dict(pos)
+    v1_order["lint_bundle"], v1_order["claim_ownership"] = pos["claim_ownership"], pos["lint_bundle"]
+    s1, b1, _, _ = model(v1_order, live_mut)
+    s1.add(b1)
+    if s1.check() == z3.sat:
+        counterexamples.append(
+            "V1 Lint-After-Claim (or client-side-only lint): `create_cluster` runs for a bundle the gate later "
+            "rejects, and a skipped client lint deploys unchecked code."
+        )
+    s1b, b1b, _, _ = model(pos, live_mut | {"extract_bundle"})
+    s1b.add(b1b)
+    if s1b.check() == z3.sat:
+        counterexamples.append("V1 Mutating Read Phase: any write during upload/extract happens before both gates.")
+
+    s_v2, b_v2, _, _ = model(pos, live_mut)
+    s_v2.add(b_v2)
+    symbolic_unsat = s_v2.check() == z3.unsat
+
+    lint_cloud, lint_events, _ = _fake_publish(files={**GOOD_APP, "migrations/0002_x.sql": "DROP TABLE items;"})
+    dry_cloud, dry_events, _ = _fake_publish(dry_run=True)
+    concrete_ok = (
+        live_mut.isdisjoint(READ_ONLY_STEPS)
+        and min(pos[s] for s in live_mut) == pos["claim_ownership"]
+        and lint_cloud.mutations() == [] and lint_events[-1]["http_status"] == 422
+        and dry_cloud.mutations() == [] and dry_events[-1]["status"] == "dry_run_ok"
+        and tuple(e["step"] for e in events if e.get("status") == "start") == PIPELINE_STEPS
+    )
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T16",
+        title="Gate Ordering: Server-Side Lint & Ownership Precede Every Mutation (incl. dry-run)",
+        theory="QF_FD Reachability over the LIVE step order + mutating-step set observed via FakeCloud",
+        artifact_link="publisher/vibe_publisher/pipeline.py :: PIPELINE_STEPS, READ_ONLY_STEPS, DRY_RUN_LAST_STEP",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=symbolic_unsat and concrete_ok,
+        elapsed_ms=elapsed,
+    )
+
+
+# ============================================================================
+# THEOREM 17: Migration & Seed Privilege Confinement (tenant SQL never runs as superuser)
+# ============================================================================
+def verify_theorem_17_migration_privilege_confinement() -> TheoremReport:
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+    from fakes import GOOD_APP, FakeCloud
+    from vibe_publisher import lint, naming
+
+    files = {**GOOD_APP, "seed/items.jsonl": '{"title": "x"}\n{"title": "y"}\n'}
+    cloud, events, who = _fake_publish(files=files, import_mode="seed")
+    tenant = [kw for c, kw in cloud.calls if c == "tenant_transaction"]
+    platform_sql = [sql for c, kw in cloud.calls if c == "platform_transaction" for sql, _ in kw["statements"]]
+    asset_sql = {(PUBLISHER_ASSETS_DIR / "platform_bootstrap_v2.sql").read_text(encoding="utf-8")}
+    publisher_sql = [s for s in platform_sql if s not in asset_sql and not s.lstrip().startswith("-- ====")]
+    migration_sql = GOOD_APP["migrations/0001_init.sql"]
+
+    live_login_superuser = not (
+        tenant and all(naming.RUNTIME_ROLE_RE.match(kw["db_role"]) and kw["db_role"] ==
+                       kw["runtime_sa_email"].removesuffix(".gserviceaccount.com") for kw in tenant)
+        and "(runtime, [])" in GCP_ADAPTER_PATH.read_text(encoding="utf-8")
+    )
+    live_platform_touches_tenant = any(
+        re.search(r"\bpublic\.|\bitems\b", s) for s in publisher_sql
+    ) or any(migration_sql in s for s in platform_sql)
+    live_seed_as_superuser = any(s.startswith("INSERT INTO public") for s in platform_sql)
+    seed_tx = [kw for kw in tenant if any(sql.startswith("INSERT INTO public") for sql, _ in kw["statements"])]
+    live_seed_rls = bool(seed_tx) and all(not kw["owner_member"] for kw in seed_tx)
+    fail_cloud = FakeCloud()
+    fail_cloud.fail_tenant_sql = True
+    _fake_publish(cloud=fail_cloud)
+    rid = naming.derive(who.email, "team-tracker", project_id="acme-vibe-housing", region="us-central1",
+                        state_bucket="x").resource_id
+    live_window_closed = (cloud.owner_member.get(rid) is False and fail_cloud.owner_member.get(rid) is False
+                          and any(kw["owner_member"] for kw in tenant))
+    lint_catches_literal = any(rx.search("RESET ROLE;") for rx, _ in lint.MIGRATION_PRIVILEGE_PATTERNS)
+
+    def model(login_superuser, lint_literal, seed_superuser, platform_touches, window_closed):
+        s = z3.Solver()
+        literal_reset, hidden_reset, tenant_trigger = z3.Bools("literal_reset hidden_reset tenant_trigger")
+        s.add(z3.Implies(literal_reset, z3.Not(z3.BoolVal(lint_literal))))  # bundle must pass lint
+        did_reset = z3.Or(literal_reset, hidden_reset)  # hidden = `EXECUTE 'RE'||'SET ROLE'` in a DO block
+        breach = z3.Or(
+            z3.And(z3.BoolVal(login_superuser), did_reset),           # current_role := session_user (superuser)
+            z3.And(tenant_trigger, z3.BoolVal(platform_touches)),      # tenant trigger fires in a superuser session
+            z3.BoolVal(seed_superuser),                                # superusers bypass FORCE RLS on seed rows
+            z3.Not(z3.BoolVal(window_closed)),                         # vibe_app_owner membership outlives publish
+        )
+        return s, breach
+
+    live = (live_login_superuser, lint_catches_literal, live_seed_as_superuser, live_platform_touches_tenant,
+            live_window_closed)
+    s_nv, b_nv = model(*live)
+    s_nv.add(z3.Not(b_nv))
+    non_vacuous_ok = s_nv.check() == z3.sat and events[-1]["status"] == "done" and live_seed_rls
+
+    s1, b1 = model(True, True, False, False, True)
+    s1.add(b1, z3.Not(z3.Bool("literal_reset")))
+    if s1.check() == z3.sat:
+        counterexamples.append(
+            "V1 Superuser Login + `SET ROLE` (lint cannot save it): `DO $$ BEGIN EXECUTE 'RE'||'SET ROLE'; END $$` "
+            "passes the regex gate and returns the migration to the superuser session."
+        )
+    s2, b2 = model(False, True, True, True, True)
+    s2.add(b2)
+    if s2.check() == z3.sat:
+        counterexamples.append(
+            "V1 Seed Import on the Platform Connection: superuser INSERTs bypass FORCE RLS and fire tenant-defined "
+            "triggers with superuser rights."
+        )
+    s3, b3 = model(False, True, False, False, False)
+    s3.add(b3)
+    if s3.check() == z3.sat:
+        counterexamples.append("V1 Leaked Owner Membership: a failed migration leaves the runtime role in `vibe_app_owner`.")
+
+    s_v2, b_v2 = model(*live)
+    s_v2.add(b_v2)
+    v2_unsat = s_v2.check() == z3.unsat
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T17",
+        title="Migration & Seed Privilege Confinement: Tenant SQL Only on the Non-Superuser Runtime Login",
+        theory="QF_FD PostgreSQL Session/Role Model + FakeCloud Transaction Trace Coupling",
+        artifact_link="pipeline.py :: _tenant_sql, _step_apply_migrations + publisher_roles.sql + gcp.py",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=v2_unsat,
+        elapsed_ms=elapsed,
+    )
+
+
+# ============================================================================
+# THEOREM 18: IAP-Only Sharing (humans never hold run.invoker on app services)
+# ============================================================================
+def verify_theorem_18_iap_only_sharing() -> TheoremReport:
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+    from vibe_publisher.pipeline import ACCESS_ROLES
+
+    tf = MAIN_TF_PATH.read_text(encoding="utf-8")
+    project_invoker_members = [
+        body for rtype, _, body in _tf_blocks(tf)
+        if rtype == "google_project_iam_member" and '"roles/run.invoker"' in body
+    ]
+    tf_ok = all("iap_sa" in body for body in project_invoker_members)
+    gcp_src = GCP_ADAPTER_PATH.read_text(encoding="utf-8")
+    invoker_replaced = '{"role": INVOKER, "members": [iap_agent]}' in gcp_src
+    cloud, events, who = _fake_publish(share="team")
+    granted_roles = {kw["role"] for c, kw in cloud.calls if c == "grant_iap_access"}
+    live_humans_invoker = not (ACCESS_ROLES == ("roles/iap.httpsResourceAccessor",) and granted_roles <= set(ACCESS_ROLES)
+                               and tf_ok and invoker_replaced and events[-1]["status"] == "done")
+
+    VICTIM, MALLORY = 1, 2
+
+    def model(humans_invoker: bool, app_trusts_header: bool):
+        s = z3.Solver()
+        via_iap, client_header = z3.Bool("via_iap"), z3.Int("client_header")
+        admitted = z3.If(via_iap, z3.BoolVal(True), z3.BoolVal(humans_invoker))  # Mallory holds IAP access
+        header_seen = z3.If(via_iap, z3.IntVal(MALLORY), client_header)       # IAP overwrites the header
+        app_identity = header_seen if app_trusts_header else z3.If(via_iap, z3.IntVal(MALLORY), z3.IntVal(0))
+        return s, z3.And(admitted, app_identity == VICTIM)
+
+    s_nv, _ = model(live_humans_invoker, True)
+    s_nv.add(z3.Bool("via_iap"))
+    non_vacuous_ok = s_nv.check() == z3.sat
+
+    s1, b1 = model(True, True)
+    s1.add(b1)
+    if s1.check() == z3.sat:
+        counterexamples.append(
+            "V1 Share = `run.invoker` + IAP accessor: Mallory calls the `*.run.app` URL directly with an ID token "
+            "and a forged `X-Goog-Authenticated-User-Email: victim`, bypassing IAP's header rewrite."
+        )
+    s_v2, b_v2 = model(live_humans_invoker, True)  # even if the app naively trusts the header
+    s_v2.add(b_v2)
+    v2_unsat = s_v2.check() == z3.unsat and not live_humans_invoker
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T18",
+        title="IAP-Only Sharing: Humans Get `iap.httpsResourceAccessor`, Never `run.invoker`",
+        theory="QF_LIA Request-Path Model + ACCESS_ROLES / gcp.py / main.tf Coupling",
+        artifact_link="pipeline.py :: ACCESS_ROLES + gcp.py :: deploy_service + main.tf :: iap_run_invoker",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=v2_unsat,
+        elapsed_ms=elapsed,
+    )
+
+
 def main() -> int:
     verifiers: list[Callable[[], TheoremReport]] = [
         verify_theorem_1_namespace_and_gcs_bijection,
@@ -1364,10 +2144,18 @@ def main() -> int:
         verify_theorem_8_iap_pooled_rls_and_gcs_isolation,
         verify_theorem_9_ai_sql_prompt_injection_isolation,
         verify_theorem_10_dual_plugin_supply_chain_boundary,
+        verify_theorem_11_publisher_identity_binding,
+        verify_theorem_12_no_cross_owner_overwrite,
+        verify_theorem_13_upload_confinement,
+        verify_theorem_14_build_sandbox,
+        verify_theorem_15_escalation_closure,
+        verify_theorem_16_gate_ordering,
+        verify_theorem_17_migration_privilege_confinement,
+        verify_theorem_18_iap_only_sharing,
     ]
 
     print("=" * 92)
-    print(f"Z3 SMT FORMAL SECURITY SUITE (Z3 v{z3.get_version_string()}) — ARTIFACT-COUPLED V2.2")
+    print(f"Z3 SMT FORMAL SECURITY SUITE (Z3 v{z3.get_version_string()}) — ARTIFACT-COUPLED V3 (publisher)")
     print("=" * 92)
 
     all_passed = True

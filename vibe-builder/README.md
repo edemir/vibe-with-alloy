@@ -1,6 +1,6 @@
 # `vibe-builder` — End-User Vibe-Coding Plugin
 
-Pure declarative skills (`0` lines of Python, Shell, or Terraform) for building and publishing company-login-protected internal web apps onto **Cloud Run (`--iap`) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders**.
+Pure declarative skills (`0` lines of Python, Shell, or Terraform) for building internal web apps **locally first** (PGlite, local files) and publishing them for the team onto **Cloud Run (`--iap`) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders** through the organization's `vibe-publisher` service.
 
 ## Install in Antigravity (`agy`)
 
@@ -18,5 +18,5 @@ agy plugin install /tmp/vibe-with-alloy/vibe-builder
 
 ## Bundled Skills & Rules
 - **[`alloydb-ai-data`](./skills/alloydb-ai-data/SKILL.md)** — PG 18 vector/BM25/RUM search, `QueryData` Context Sets, `ai.*` functions, `TimesFM`, `ltree`, and `USING iceberg`.
-- **[`vibe-express-shared`](./skills/vibe-express-shared/SKILL.md)** — Scale-to-zero Express PG 18 (`15m` sleep / `35s` wake), 2-container Cloud Run `--iap` (`app` + `alloydb-proxy`), IAP RLS, and GCS pointer patterns.
+- **[`vibe-publish`](./skills/vibe-publish/SKILL.md)** — Deploy-time only: ports local state (PGlite/SQLite/JSONL/files) to an RLS-protected team database, packages the app, and hands it to the org's `vibe-publisher` service (server-side provisioning, policy gate, Cloud Run + company sign-in). Builders need only permission to call the publisher.
 - **[`vibe-orchestration-routing.md`](./rules/vibe-orchestration-routing.md)** — Skill selection and composition with `google/skills`.

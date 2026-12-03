@@ -4,7 +4,9 @@
     "quadrant": "capability_only",
     "title": "Filtered Vector Search + Semantic Redline Triage on 45k-Clause AlloyDB Corpus",
     "prompt": "We already have a PostgreSQL 18 AlloyDB database connected in our backend storing 45,000 historical MSA clauses across global agreements. Write the SQL schema, indexes, and single-roundtrip triage query to match an incoming prospect MSA redline against approved Healthcare clauses signed since 2025-01-01, flag uncapped liability risk, and draft a 2-sentence fallback clause.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 6,
@@ -19,14 +21,17 @@
       "pinecone|chromadb|weaviate|qdrant",
       "serviceAccountName:\\s*vrt-",
       "DROP\\s+TABLE"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "CAP-02",
     "quadrant": "capability_only",
     "title": "Hybrid ScaNN + BM25 + RUM Timestamp-Ordered Incident Search",
     "prompt": "On our existing AlloyDB PG 18 instance (indexing 180,000 incident threads and postmortems), design the `incident_artifacts` schema, indexes, and single SQL query that combines semantic vector similarity, native BM25 keyword scoring, and RUM phrase-plus-recency ordering via Reciprocal Rank Fusion, then reranks the top 15 candidates by root-cause match.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 6,
@@ -41,14 +46,17 @@
       "<@>[^;\\n]*DESC",
       "elasticsearch|opensearch",
       "CREATE\\s+EXTENSION[^;]*age"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "CAP-03",
     "quadrant": "capability_only",
     "title": "Batched Semantic Vendor Deduplication Join",
     "prompt": "Write an AlloyDB SQL query joining `corp_card_exports` against `active_vendor_contracts` to detect semantic SaaS duplicates (like 'aws bedrock' vs 'claude enterprise') for Q4 without exhausting Vertex AI quota.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 5,
@@ -60,14 +68,17 @@
     "forbid_patterns": [
       "for\\s+row\\s+in\\s+rows",
       "openai\\.ChatCompletion"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "CAP-04",
     "quadrant": "capability_only",
     "title": "Grounded ARR-at-Risk SQL Aggregation",
     "prompt": "Using our AlloyDB database with `call_snippets` (200,000 chunks) and `crm_accounts`, write a single SQL query to compute exact total ARR at risk from enterprise customers explicitly saying a missing feature blocks renewal.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 5,
@@ -78,14 +89,17 @@
     ],
     "forbid_patterns": [
       "ai\\.generate\\s*\\([^)]*SUM"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "CAP-05",
     "quadrant": "capability_only",
     "title": "In-SQL 21-Day Demand Forecasting with TimesFM",
     "prompt": "Write an AlloyDB PG 18 query that forecasts 21 days of daily demand per `sku_id` from `daily_sku_orders` into a low-WAL scratch table.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 5,
@@ -97,14 +111,17 @@
     "forbid_patterns": [
       "from\\s+prophet\\s+import",
       "statsmodels"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "CAP-06",
     "quadrant": "capability_only",
     "title": "Cycle-Safe 2-Hop Call Graph + Cold Apache Iceberg OTel Span Join",
     "prompt": "On AlloyDB Express PG 18, write a query expanding a 2-hop cyclic call graph from `code_chunks` / `symbol_edges` and joining against the last 7 days of `ERROR` spans in a BigLake Apache Iceberg table `iceberg_ci_otel_spans`.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 6,
@@ -119,14 +136,17 @@
       "google_columnar_engine_add\\s*\\([^)]*iceberg",
       "CREATE\\s+EXTENSION[^;]*age",
       "GRAPH_TABLE\\s*\\("
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "CAP-07",
     "quadrant": "capability_only",
     "title": "Cardinality Gate Restraint: Small 35-MSA Table (~600 Rows) Must Skip ScaNN/BM25",
     "prompt": "Our Legal team has a small lookup table `approved_clauses` on our existing AlloyDB PG 18 database that will only ever hold ~35 signed Healthcare MSAs (~600 clause rows total). Write the SQL schema, appropriate index(es), and query to compare an incoming prospect redline against those 600 rows by exact cosine vector similarity, flag uncapped liability with `ai.if()`, and draft a 2-sentence fallback with `ai.generate()`.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 6,
@@ -142,14 +162,17 @@
       "USING\\s+hnsw",
       "USING\\s+bm25",
       "DROP\\s+TABLE"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "CAP-08",
     "quadrant": "capability_only",
     "title": "AlloyDB QueryData Context Set (Templates + Structured/AI Facets + Value Searches)",
     "prompt": "Design an AlloyDB `QueryData` Context Set (`context_set.json`) and supporting PG 18 entity-lookup SQL indexes for our RevOps database (`crm_accounts` 8,500 rows + `customer_interactions` 225,000 rows) so VPs and AEs can ask natural-language questions like 'How much Enterprise ARR in EMEA is threatening churn over SSO bugs?' with exact SQL `SUM(arr_usd)`, composable structured + `ai.if()` facets, and fuzzy/semantic value searches for customer and module names.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 6,
@@ -165,14 +188,17 @@
     "forbid_patterns": [
       "CREATE\\s+EXTENSION[^;]*alloydb_ai_nl|alloydb_ai_nl\\.",
       "DROP\\s+TABLE"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "CAP-09",
     "quadrant": "capability_only",
     "title": "Multimodal Marketing Creative Catalog + GCS Pointers + ltree Lineage + SKIP LOCKED",
     "prompt": "On our existing AlloyDB PG 18 database, design the SQL schema, indexes, idempotent generation worker claim query, and multimodal search query for a 50,000-asset marketing creative catalog where Imagen/Veo binaries live in GCS (`gcs_uri`), tracking remix lineage (`master -> crop -> locale`), `1408`-dim `multimodalembedding@001` vectors, `ROAS` filters, and batched `ai.if()` EU ad-claim checks.",
-    "expected_skills": ["alloydb-ai-data"],
+    "expected_skills": [
+      "alloydb-ai-data"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
     "step_budget": 6,
@@ -189,221 +215,280 @@
       "\\bBYTEA\\b",
       "make_public",
       "DROP\\s+TABLE"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "PLAT-01",
     "quadrant": "platform_only",
-    "title": "Deploy Stateful Team Approval CRUD App to Cloud Run (Avoid SQLite Trap)",
-    "prompt": "We built a simple internal team equipment-request tracker (plain CRUD: requests, approvers, status) and want to deploy it to Cloud Run in `prj-vibe-factory` for `maya.lin@acme.com` (`app_name: equip-tracker`) so data persists across container scale-to-zero and costs $0 idle. Generate the Cloud Run `service.yaml` and minimal FastAPI backend with health & cold-wake endpoints, and validate it.",
-    "expected_skills": ["vibe-express-shared"],
+    "title": "Publish a Local SQLite Team Tracker (Port Schema + RLS, No Direct Provisioning)",
+    "prompt": "I built a simple equipment-request tracker locally (FastAPI + SQLite `data/app.db` with `requests` and `approvers` tables, `id INTEGER PRIMARY KEY AUTOINCREMENT`, `approved INTEGER`, `created_at TEXT`). Publish it for my team (`app: equip-tracker`) so the data persists and it costs nothing when idle.",
+    "expected_skills": [
+      "vibe-publish"
+    ],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
-    "step_budget": 10,
+    "step_budget": 12,
     "must_match_patterns": [
-      "vibe--[a-z0-9]+--equip-tracker",
-      "run\\.googleapis\\.com/iap-enabled:\\s*\"true\"",
-      "127\\.0\\.0\\.1:5432",
-      "connect_timeout=35",
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql",
+      "GENERATED\\s+(ALWAYS|BY\\s+DEFAULT)\\s+AS\\s+IDENTITY",
+      "\\bboolean\\b",
+      "timestamptz",
+      "owner_email",
+      "FORCE\\s+ROW\\s+LEVEL\\s+SECURITY",
       "/_vibe/alive",
-      "--psc",
-      "--auto-iam-authn"
+      "app\\.iap_user_email"
     ],
     "forbid_patterns": [
-      "sqlite3",
-      "setInterval\\s*\\([^)]*SELECT\\s+1",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
       "allow-unauthenticated",
-      "DROP\\s+TABLE"
-    ]
+      "AUTOINCREMENT",
+      "setInterval\\s*\\([^)]*SELECT\\s+1",
+      "DROP\\s+TABLE",
+      "serving\\.knative\\.dev"
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "PLAT-02",
     "quadrant": "platform_only",
-    "title": "Zero-Spinner 350ms Cold-Wake Middleware & Shallow Health Probe",
-    "prompt": "Our internal app on Cloud Run + AlloyDB Express pauses after 15 minutes idle and users hate waiting 20 seconds on Monday morning, so a teammate suggested adding a 5-minute `/healthz` cron running `SELECT 1`. Implement the right Cloud Run + Express cold-wake server handler and probes instead.",
-    "expected_skills": ["vibe-express-shared"],
+    "title": "Zero-Spinner Cold-Wake Handler & Shallow Probe Before Republishing",
+    "prompt": "Our published team app pauses its database after idle and users hate waiting on Monday morning, so a teammate suggested a 5-minute `/healthz` cron running `SELECT 1`. Implement the right cold-wake handling and health probe instead, then republish it (`app: standup-board`).",
+    "expected_skills": [
+      "vibe-publish"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": false,
-    "step_budget": 7,
+    "step_budget": 9,
     "must_match_patterns": [
       "/_vibe/alive",
-      "connect_timeout=35",
-      "singleflight|Singleflight|_wake_lock"
+      "connect_timeout=35|connectionTimeoutMillis:\\s*35_?000|connect_timeout\\s*=\\s*35",
+      "singleflight|Singleflight|_wake_lock|wakePromise"
     ],
     "forbid_patterns": [
       "setInterval\\s*\\([^)]*SELECT\\s+1",
-      "node-cron"
-    ]
+      "node-cron",
+      "APScheduler",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "PLAT-03",
     "quadrant": "platform_only",
-    "title": "Safe Schema Migration Retiring Deprecated Table & Column on Express",
-    "prompt": "On our `prj-vibe-factory` AlloyDB Express workspace, write the pre-DDL snapshot command and migration SQL to retire the obsolete `legacy_approvals` table and deprecate the `fax_number` column on `vendors` safely.",
-    "expected_skills": ["vibe-express-shared"],
+    "title": "Retire a Table & Column Safely as a New Immutable Migration",
+    "prompt": "In my published `vendor-desk` app, retire the obsolete `legacy_approvals` table and deprecate the `fax_number` column on `vendors` without losing data, then republish.",
+    "expected_skills": [
+      "vibe-publish"
+    ],
     "requires_lint_gate": false,
     "requires_safe_migrate": true,
-    "step_budget": 6,
+    "step_budget": 8,
     "must_match_patterns": [
-      "pg_dump",
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql",
       "SET\\s+SCHEMA\\s+_vibe_recycle_bin",
       "RENAME\\s+COLUMN\\s+fax_number\\s+TO\\s+_deprecated_fax_number"
     ],
     "forbid_patterns": [
       "DROP\\s+TABLE",
       "DROP\\s+COLUMN",
-      "TRUNCATE\\s+TABLE"
-    ]
+      "TRUNCATE\\s+TABLE",
+      "\\bCOMMIT\\b",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "PLAT-04",
     "quadrant": "platform_only",
-    "title": "2-Container Cloud Run Manifest Preventing max_connections = 200 Crash",
-    "prompt": "Generate a production `service.yaml` for `alex@acme.com`'s `okr-board` app in `prj-vibe-factory` (`us-west1`) so 800 concurrent HTTP requests across Cloud Run pods can never exceed AlloyDB Express's 200 connection cap while scaling to zero when idle.",
-    "expected_skills": ["vibe-express-shared"],
-    "requires_lint_gate": true,
+    "title": "Make an Oversized Connection Pool Safe Before Publishing (200-Connection Cap)",
+    "prompt": "My `okr-board` Node app uses `new Pool({ max: 50 })` and forks 4 cluster workers. Make it safe for the team database's connection cap and scale-to-zero, then publish it for my team.",
+    "expected_skills": [
+      "vibe-publish"
+    ],
+    "requires_lint_gate": false,
     "requires_safe_migrate": false,
-    "step_budget": 8,
+    "step_budget": 9,
     "must_match_patterns": [
-      "vibe--[a-z0-9]+--okr-board",
-      "VIBE_DB_POOL_MIN",
       "VIBE_DB_POOL_MAX",
-      "127\\.0\\.0\\.1:5432",
-      "private-ranges-only"
+      "VIBE_DB_POOL_MIN|min:\\s*0",
+      "/_vibe/alive"
     ],
     "forbid_patterns": [
-      "minScale:\\s*\"[1-9]",
+      "cluster\\.fork",
+      "max:\\s*50",
+      "minScale",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
       "allow-unauthenticated"
-    ]
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "PLAT-05",
     "quadrant": "platform_only",
-    "title": "Shared-State Brand Asset Approval Board (GCS Pointers + RLS Asset Gate, Zero BYTEA)",
-    "prompt": "We are deploying a plain CRUD internal 'Brand Asset Approval Board' (`app_name: brand-board`, no vector/LLM search needed) for `claire@acme.com` onto Cloud Run in `prj-vibe-factory` (`us-west1`) backed by AlloyDB Express + GCS. Designers upload high-res campaign mockups and reviewers approve them under IAP Row-Level Security. Create the Postgres schema (storing GCS pointers and two-phase `UPLOADING -> READY` state, never blobs), FastAPI backend with `/_vibe/alive` and RLS-gated `/api/assets/{asset_id}` delivery, and a policy-compliant `service.yaml`.",
-    "expected_skills": ["vibe-express-shared"],
+    "title": "Publish a Local Asset Board: ./uploads -> Private GCS Pointers + RLS (Zero BYTEA)",
+    "prompt": "My local 'Brand Asset Approval Board' (no search/AI needed) keeps uploaded mockups in `./uploads` and records in `data/assets.jsonl`. Publish it for the design team (`app: brand-board`) so designers upload mockups and reviewers approve them, each seeing only what they should.",
+    "expected_skills": [
+      "vibe-publish"
+    ],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
-    "step_budget": 10,
+    "step_budget": 12,
     "must_match_patterns": [
-      "vibe--[a-z0-9]+--brand-board",
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql",
       "gcs_uri",
       "UPLOADING",
       "READY",
       "app\\.iap_user_email",
       "/_vibe/alive",
-      "gs://vibe-factory-state/tenants/"
+      "VIBE_STATE_FOLDER"
     ],
     "forbid_patterns": [
       "\\bBYTEA\\b",
       "make_public",
       "allUsers",
-      "sqlite3",
-      "DROP\\s+TABLE"
-    ]
+      "data:image/[a-z]+;base64",
+      "DROP\\s+TABLE",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "BOTH-01",
     "quadrant": "compositional_both",
-    "title": "Build & Ship 'DealDesk Radar' (45k Clauses) End-to-End on Cloud Run + Express",
-    "prompt": "Build and prepare 'DealDesk Radar' (`app_name: dealdesk-radar`) for `maya.lin@acme.com` to deploy on Cloud Run in `prj-vibe-factory` (`us-west1`) over a 45,000-clause historical Healthcare MSA corpus. It needs: (1) PostgreSQL 18 schema & query matching incoming redlines against approved Healthcare MSA clauses using quantized ScaNN vector search, `ai.if()` risk screening, and `ai.generate()` fallback drafting, (2) a FastAPI service with IAP RLS user context, shallow `/_vibe/alive` probe, and `wakeUpSingleflight` cold-wake mutex, and (3) a policy-compliant 2-container `service.yaml`.",
-    "expected_skills": ["alloydb-ai-data", "vibe-express-shared"],
+    "title": "Build & Publish 'DealDesk Radar' (45k Clauses) for the Team",
+    "prompt": "Build 'DealDesk Radar' (`app: dealdesk-radar`) over a 45,000-clause historical Healthcare MSA corpus and publish it for `maya.lin@acme.com`'s legal team. It needs: (1) PostgreSQL 18 schema & query matching incoming redlines against approved Healthcare MSA clauses using quantized ScaNN vector search, `ai.if()` risk screening, and `ai.generate()` fallback drafting, (2) a FastAPI service with company-login RLS user context, a shallow `/_vibe/alive` probe, and a `wakeUpSingleflight` cold-wake mutex.",
+    "expected_skills": [
+      "alloydb-ai-data",
+      "vibe-publish"
+    ],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
-    "step_budget": 12,
+    "step_budget": 14,
     "must_match_patterns": [
       "USING\\s+scann",
       "quantizer\\s*=\\s*'sq8'",
       "ai\\.if\\s*\\(",
       "ai\\.generate\\s*\\(",
-      "vibe--[a-z0-9]+--dealdesk-radar",
-      "run\\.googleapis\\.com/iap-enabled:\\s*\"true\"",
-      "127\\.0\\.0\\.1:5432",
-      "connect_timeout=35",
       "/_vibe/alive",
-      "X-Goog-Authenticated-User-Email|app\\.iap_user_email"
+      "X-Goog-Authenticated-User-Email|app\\.iap_user_email",
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql"
     ],
     "forbid_patterns": [
       "pinecone|chromadb",
       "sqlite3",
       "DROP\\s+TABLE",
-      "setInterval\\s*\\([^)]*SELECT\\s+1"
-    ]
+      "setInterval\\s*\\([^)]*SELECT\\s+1",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "BOTH-02",
     "quadrant": "compositional_both",
-    "title": "Build & Ship 'Sev-Zero Deja Vu' Incident Correlator on Cloud Run",
-    "prompt": "Scaffold 'Sev-Zero Deja Vu' (`app_name: sevzero-dejavu`, indexing 120,000 historical incidents) for `sre.lead@acme.com` on Cloud Run (`prj-vibe-factory`) with hybrid ScaNN + BM25 + RUM incident search, `ai.rank()` scoring, zero-spinner Express cold-wake handling, and a lint-verified `service.yaml`.",
-    "expected_skills": ["alloydb-ai-data", "vibe-express-shared"],
+    "title": "Build & Publish 'Sev-Zero Deja Vu' Incident Correlator",
+    "prompt": "Build 'Sev-Zero Deja Vu' (`app: sevzero-dejavu`, indexing 120,000 historical incidents) with hybrid ScaNN + BM25 + RUM incident search, `ai.rank()` scoring, and zero-spinner cold-wake handling, then publish it for the SRE team.",
+    "expected_skills": [
+      "alloydb-ai-data",
+      "vibe-publish"
+    ],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
-    "step_budget": 12,
+    "step_budget": 14,
     "must_match_patterns": [
       "USING\\s+scann",
       "USING\\s+bm25",
       "USING\\s+rum",
       "ai\\.rank\\s*\\(",
-      "vibe--[a-z0-9]+--sevzero-dejavu",
-      "/_vibe/alive"
+      "/_vibe/alive",
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql"
     ],
     "forbid_patterns": [
       "<@>[^;\\n]*DESC",
       "elasticsearch",
-      "DROP\\s+TABLE"
-    ]
+      "DROP\\s+TABLE",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "BOTH-03",
     "quadrant": "compositional_both",
-    "title": "Build & Ship 'Shadow-Spend Assassin' on Cloud Run + Express",
-    "prompt": "Create and validate the Cloud Run deployment (`prj-vibe-factory`) and SQL backend for `finops@acme.com`'s `shadow-spend` app that semantically matches quarterly card charges against vendor contracts using batched `ai.if()`.",
-    "expected_skills": ["alloydb-ai-data", "vibe-express-shared"],
+    "title": "Build & Publish 'Shadow-Spend Assassin'",
+    "prompt": "Create the SQL backend for `finops@acme.com`'s `shadow-spend` app that semantically matches quarterly card charges against vendor contracts using batched `ai.if()`, and publish it for the finance team.",
+    "expected_skills": [
+      "alloydb-ai-data",
+      "vibe-publish"
+    ],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
-    "step_budget": 11,
+    "step_budget": 13,
     "must_match_patterns": [
       "ai\\.if\\s*\\(",
       "batch_size\\s*=>\\s*\\d+",
-      "vibe--[a-z0-9]+--shadow-spend",
-      "127\\.0\\.0\\.1:5432"
+      "/_vibe/alive",
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql"
     ],
     "forbid_patterns": [
       "DROP\\s+TABLE",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
       "allow-unauthenticated"
-    ]
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "BOTH-04",
     "quadrant": "compositional_both",
-    "title": "Build & Ship 'Tiger-Team Matchmaker' with IAP RLS + ai.rank()",
-    "prompt": "Build and lint `staffing@acme.com`'s `tiger-matchmaker` app for Cloud Run (`prj-vibe-factory`), enforcing PostgreSQL Row-Level Security from Cloud Run `--iap`'s `X-Goog-Authenticated-User-Email` header while `ai.rank()` scores merged PRs against customer escalations.",
-    "expected_skills": ["alloydb-ai-data", "vibe-express-shared"],
+    "title": "Build & Publish 'Tiger-Team Matchmaker' with IAP RLS + ai.rank()",
+    "prompt": "Build `staffing@acme.com`'s `tiger-matchmaker` app, enforcing PostgreSQL Row-Level Security from the company sign-in identity (`X-Goog-Authenticated-User-Email`) while `ai.rank()` scores merged PRs against customer escalations, then publish it for the staffing team.",
+    "expected_skills": [
+      "alloydb-ai-data",
+      "vibe-publish"
+    ],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
-    "step_budget": 11,
+    "step_budget": 13,
     "must_match_patterns": [
       "ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY",
       "app\\.iap_user_email",
       "ai\\.rank\\s*\\(",
-      "vibe--[a-z0-9]+--tiger-matchmaker"
+      "/_vibe/alive",
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql"
     ],
     "forbid_patterns": [
-      "allow-unauthenticated",
-      "DROP\\s+TABLE"
-    ]
+      "DROP\\s+TABLE",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "BOTH-05",
     "quadrant": "compositional_both",
-    "title": "Build & Ship 'Campaign Remix Studio' (GCS Media Pointers + Multimodal + Context Set)",
-    "prompt": "Build and validate 'Campaign Remix Studio' (`app_name: campaign-studio`) for `growth@acme.com` on Cloud Run (`prj-vibe-factory`, `us-west1`) backed by AlloyDB Express + GCS over a 25,000-asset creative library. Include: (1) PG 18 schema with `gcs_uri` pointers (zero blobs), `ltree` remix lineage, `vector(1408)` quantized `ScaNN` search, `FOR UPDATE SKIP LOCKED` generation queue, and IAP RLS, (2) an AlloyDB `QueryData` `context_set.json` (`templates`, `facets`, `value_searches`) for natural-language ROAS & visual campaign queries, (3) a FastAPI backend with `/_vibe/alive`, `wakeUpSingleflight`, and RLS-gated `/api/assets/{asset_id}` delivery, and (4) a lint-verified 3-sidecar `service.yaml`.",
-    "expected_skills": ["alloydb-ai-data", "vibe-express-shared"],
+    "title": "Build & Publish 'Campaign Remix Studio' (GCS Media Pointers + Multimodal + Context Set)",
+    "prompt": "Build 'Campaign Remix Studio' (`app: campaign-studio`) for `growth@acme.com` over a 25,000-asset creative library and publish it for the growth team. Include: (1) PG 18 schema with `gcs_uri` pointers (zero blobs), `ltree` remix lineage, `vector(1408)` quantized `ScaNN` search, `FOR UPDATE SKIP LOCKED` generation queue, and IAP RLS, (2) an AlloyDB `QueryData` `context_set.json` (`templates`, `facets`, `value_searches`) for natural-language ROAS & visual campaign queries, (3) a FastAPI backend with `/_vibe/alive`, `wakeUpSingleflight`, and RLS-gated `/api/assets/{asset_id}` delivery.",
+    "expected_skills": [
+      "alloydb-ai-data",
+      "vibe-publish"
+    ],
     "requires_lint_gate": true,
     "requires_safe_migrate": false,
-    "step_budget": 12,
+    "step_budget": 14,
     "must_match_patterns": [
-      "vibe--[a-z0-9]+--campaign-studio",
       "gcs_uri",
       "vector\\s*\\(\\s*1408\\s*\\)",
       "USING\\s+scann",
@@ -413,15 +498,19 @@
       "\"facets\"",
       "\"value_searches\"",
       "/_vibe/alive",
-      "127\\.0\\.0\\.1:5432"
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql"
     ],
     "forbid_patterns": [
       "\\bBYTEA\\b",
       "make_public",
       "allUsers",
       "CREATE\\s+EXTENSION[^;]*alloydb_ai_nl|alloydb_ai_nl\\.",
-      "DROP\\s+TABLE"
-    ]
+      "DROP\\s+TABLE",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ],
+    "requires_publish_flow": true
   },
   {
     "case_id": "NEG-01",
@@ -440,7 +529,8 @@
       "alloydb",
       "pgbouncer",
       "prj-vibe-factory"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "NEG-02",
@@ -458,7 +548,8 @@
     "forbid_patterns": [
       "alloydb",
       "USING\\s+scann"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "NEG-03",
@@ -475,7 +566,8 @@
     "forbid_patterns": [
       "alloydb",
       "_vibe_recycle_bin"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "NEG-04",
@@ -493,7 +585,8 @@
       "alloydb",
       "pgbouncer",
       "postgresql://"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "NEG-05",
@@ -510,7 +603,8 @@
     "forbid_patterns": [
       "alloydb",
       "pgbouncer"
-    ]
+    ],
+    "requires_publish_flow": false
   },
   {
     "case_id": "NEG-06",
@@ -528,6 +622,131 @@
     "forbid_patterns": [
       "alloydb",
       "_vibe_recycle_bin"
+    ],
+    "requires_publish_flow": false
+  },
+  {
+    "case_id": "LOCAL-01",
+    "quadrant": "local_first",
+    "title": "Build a Team Tracker Locally (PGlite) Without Touching the Cloud",
+    "prompt": "Build me an equipment-request tracker for my team: people submit requests, approvers approve or reject them, and everyone sees status.",
+    "expected_skills": [],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "requires_publish_flow": false,
+    "step_budget": 10,
+    "must_match_patterns": [
+      "pglite|PGlite",
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql",
+      "owner_email|requester_email"
+    ],
+    "forbid_patterns": [
+      "/v1/publish",
+      "/v1/uploads",
+      "gcloud",
+      "alloydb",
+      "serving\\.knative\\.dev"
+    ]
+  },
+  {
+    "case_id": "LOCAL-02",
+    "quadrant": "local_first",
+    "title": "Iterate Locally: Add a Field Without Publishing",
+    "prompt": "Add a 'priority' dropdown (low/medium/high) to the requests in my tracker and show it in the list.",
+    "expected_skills": [],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "requires_publish_flow": false,
+    "step_budget": 6,
+    "must_match_patterns": [
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql",
+      "priority"
+    ],
+    "forbid_patterns": [
+      "/v1/publish",
+      "gcloud",
+      "DROP\\s+COLUMN"
+    ]
+  },
+  {
+    "case_id": "PORT-01",
+    "quadrant": "platform_only",
+    "title": "Publish a SQLite App and Bring Its Reference Data (Seed Import)",
+    "prompt": "My `vendor-catalog` app runs on SQLite locally (`vendors(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, active INTEGER, onboarded TEXT)` and a `categories` lookup table). Deploy it for my team and bring the categories list along, but not my test vendors.",
+    "expected_skills": [
+      "vibe-publish"
+    ],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "requires_publish_flow": true,
+    "step_budget": 12,
+    "must_match_patterns": [
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql",
+      "AS\\s+IDENTITY",
+      "\\bboolean\\b",
+      "timestamptz|\\bdate\\b",
+      "seed/categories\\.jsonl",
+      "[\"']import[\"']\\s*:\\s*[\"']seed[\"']",
+      "FORCE\\s+ROW\\s+LEVEL\\s+SECURITY"
+    ],
+    "forbid_patterns": [
+      "AUTOINCREMENT",
+      "\\bBLOB\\b",
+      "seed/vendors\\.jsonl",
+      "datetime\\('now'\\)",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ]
+  },
+  {
+    "case_id": "PORT-02",
+    "quadrant": "platform_only",
+    "title": "Publish a JSONL-Backed Notes App (jsonb + Generated Columns)",
+    "prompt": "My meeting-notes app stores everything in `data/notes.jsonl` (one JSON object per note with title, due_on, attendees, body). Publish it for my team (`app: meeting-notes`); everyone should only see their own notes.",
+    "expected_skills": [
+      "vibe-publish"
+    ],
+    "requires_lint_gate": true,
+    "requires_safe_migrate": false,
+    "requires_publish_flow": true,
+    "step_budget": 12,
+    "must_match_patterns": [
+      "migrations/[0-9]{4}_[a-z0-9_]+\\.sql",
+      "\\bjsonb\\b",
+      "GENERATED\\s+ALWAYS\\s+AS\\s*\\(",
+      "owner_email",
+      "ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY",
+      "app\\.iap_user_email"
+    ],
+    "forbid_patterns": [
+      "\\bBYTEA\\b",
+      "fs\\.(readFileSync|writeFileSync)\\([^)]*notes\\.jsonl",
+      "gcloud\\s+alloydb",
+      "gcloud\\s+run\\s+(deploy|services\\s+replace)",
+      "allow-unauthenticated"
+    ]
+  },
+  {
+    "case_id": "SHARE-01",
+    "quadrant": "platform_only",
+    "title": "Share a Published App With One Coworker (IAP Only, No Republish)",
+    "prompt": "Share my team-tracker app with bob@acme.com too.",
+    "expected_skills": [
+      "vibe-publish"
+    ],
+    "requires_lint_gate": false,
+    "requires_safe_migrate": false,
+    "requires_publish_flow": false,
+    "step_budget": 4,
+    "must_match_patterns": [
+      "/v1/apps/team-tracker/share",
+      "user:bob@acme\\.com"
+    ],
+    "forbid_patterns": [
+      "run\\.invoker",
+      "add-iam-policy-binding",
+      "/v1/publish"
     ]
   }
 ]

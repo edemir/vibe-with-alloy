@@ -1,0 +1,392 @@
+"""`Cloud` implementation over Google Cloud REST APIs (runs inside the publisher service).
+
+NOTE: this adapter is exercised only against fakes in CI. It encodes the request shapes from
+public API references (AlloyDB v1beta Express, IAM, CRM v3, GCS JSON + managed folders,
+Cloud Build v1, Cloud Run Knative v1 + v2, IAP v1) and must be smoke-tested against a real
+Housing Project before production use (see publisher/README.md, "Live E2E").
+"""
+
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import secrets
+import time
+from pathlib import Path
+from typing import Any, Sequence
+from urllib.parse import quote
+
+import yaml
+
+from .cloud import AlreadyExistsError, Statement
+from .settings import Settings
+from .uploads import MAX_COMPRESSED_BYTES
+
+CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform"
+ALLOYDB_LOGIN = "https://www.googleapis.com/auth/alloydb.login"
+ALLOYDB = "https://alloydb.googleapis.com/v1beta"
+IAM = "https://iam.googleapis.com/v1"
+CRM = "https://cloudresourcemanager.googleapis.com/v3"
+GCS = "https://storage.googleapis.com/storage/v1"
+GCS_DL = "https://storage.googleapis.com/download/storage/v1"
+BUILD = "https://cloudbuild.googleapis.com/v1"
+RUN2 = "https://run.googleapis.com/v2"
+IAP = "https://iap.googleapis.com/v1"
+INVOKER = "roles/run.invoker"
+
+
+class CloudApiError(RuntimeError):
+    def __init__(self, method: str, url: str, status: int, body: str):
+        super().__init__(f"{method} {url.split('?')[0]} -> HTTP {status}: {body[:500]}")
+        self.status = status
+
+
+def _q(segment: str) -> str:
+    return quote(segment, safe="")
+
+
+def _add_member(policy: dict, role: str, member: str) -> bool:
+    for b in policy.setdefault("bindings", []):
+        if b.get("role") == role and "condition" not in b:
+            if member in b.setdefault("members", []):
+                return False
+            b["members"].append(member)
+            return True
+    policy["bindings"].append({"role": role, "members": [member]})
+    return True
+
+
+class GcpCloud:
+    def __init__(self, settings: Settings, credentials: Any | None = None):
+        import google.auth
+        from google.auth.transport.requests import AuthorizedSession
+
+        if credentials is None:
+            credentials, _ = google.auth.default(scopes=[CLOUD_PLATFORM])
+        self.s = settings
+        self.creds = credentials
+        self.http = AuthorizedSession(credentials)
+        self.parent = f"projects/{settings.project_id}/locations/{settings.region}"
+
+    # ------------------------------------------------------------------ plumbing
+    def _call_sync(self, method: str, url: str, *, ok404: bool = False, **kw: Any) -> dict | None:
+        resp = self.http.request(method, url, timeout=kw.pop("timeout", 60), **kw)
+        if resp.status_code == 404 and ok404:
+            return None
+        if resp.status_code == 409:
+            raise AlreadyExistsError(url)
+        if resp.status_code >= 400:
+            raise CloudApiError(method, url, resp.status_code, resp.text)
+        return resp.json() if resp.content else {}
+
+    async def _call(self, method: str, url: str, **kw: Any) -> dict | None:
+        return await asyncio.to_thread(self._call_sync, method, url, **kw)
+
+    async def _wait(self, op: dict, base: str, *, timeout_s: int = 1800) -> dict:
+        deadline = time.monotonic() + timeout_s
+        delay = 1.0
+        while not op.get("done"):
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"operation {op.get('name')} timed out")
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.5, 10.0)
+            op = await self._call("GET", f"{base}/{op['name']}") or {}
+        if "error" in op:
+            raise RuntimeError(f"operation {op.get('name')} failed: {op['error']}")
+        return op.get("response", {})
+
+    async def _update_policy(self, get_url: str, set_url: str, mutate, *, get_body: dict | None = None,
+                             method_get: str = "POST", method_set: str = "POST", wrap: bool = True) -> None:
+        for attempt in range(6):
+            policy = await self._call(method_get, get_url, json=get_body) if method_get == "POST" \
+                else await self._call(method_get, get_url)
+            policy = policy or {}
+            if not mutate(policy):
+                return
+            try:
+                await self._call(method_set, set_url, json={"policy": policy} if wrap else policy)
+                return
+            except AlreadyExistsError:  # 409 = etag conflict; re-read and retry
+                await asyncio.sleep(0.5 * (attempt + 1))
+        raise RuntimeError(f"IAM policy update kept conflicting: {set_url}")
+
+    # ------------------------------------------------------------------ storage
+    def _obj_url(self, path: str) -> str:
+        return f"{GCS}/b/{self.s.state_bucket}/o/{_q(path)}"
+
+    async def object_exists(self, path: str) -> bool:
+        return await self._call("GET", self._obj_url(path), ok404=True) is not None
+
+    async def download_object(self, path: str, dest: Path) -> None:
+        def _dl() -> None:
+            url = f"{GCS_DL}/b/{self.s.state_bucket}/o/{_q(path)}?alt=media"
+            with self.http.get(url, stream=True, timeout=120) as resp:
+                if resp.status_code >= 400:
+                    raise CloudApiError("GET", url, resp.status_code, resp.text)
+                total = 0
+                with dest.open("wb") as fh:
+                    for chunk in resp.iter_content(1 << 20):
+                        total += len(chunk)
+                        if total > MAX_COMPRESSED_BYTES:
+                            raise ValueError("source bundle exceeds 50 MB compressed")
+                        fh.write(chunk)
+        await asyncio.to_thread(_dl)
+
+    async def delete_object(self, path: str) -> None:
+        await self._call("DELETE", self._obj_url(path), ok404=True)
+
+    async def signed_url(self, path: str, *, method: str, ttl_s: int, content_type: str | None = None,
+                         headers: dict[str, str] | None = None) -> str:
+        def _sign() -> str:
+            from google.auth.transport.requests import Request
+            from google.cloud import storage
+
+            if not self.creds.valid:
+                self.creds.refresh(Request())
+            blob = storage.Client(project=self.s.project_id, credentials=self.creds) \
+                .bucket(self.s.state_bucket).blob(path)
+            return blob.generate_signed_url(
+                version="v4", expiration=dt.timedelta(seconds=ttl_s), method=method,
+                content_type=content_type, headers=headers,
+                service_account_email=self.s.publisher_sa, access_token=self.creds.token,
+            )
+        return await asyncio.to_thread(_sign)
+
+    # ------------------------------------------------------------------ AlloyDB Express
+    def _cluster(self, rid: str) -> str:
+        return f"{self.parent}/clusters/{rid}"
+
+    async def get_cluster(self, resource_id: str) -> dict | None:
+        c = await self._call("GET", f"{ALLOYDB}/{self._cluster(resource_id)}", ok404=True)
+        return None if c is None else {"name": resource_id, "labels": c.get("labels") or {}}
+
+    async def create_cluster(self, resource_id: str, labels: dict[str, str]) -> None:
+        cluster = {
+            "databaseVersion": "POSTGRES_18",
+            "expressConfig": {"enabled": True},
+            "pscConfig": {"pscEnabled": True},
+            # Required by the API; never stored or used (IAM database auth only).
+            "initialUser": {"password": secrets.token_urlsafe(32)},
+            "labels": labels,
+        }
+        op = await self._call("POST", f"{ALLOYDB}/{self.parent}/clusters?clusterId={resource_id}", json=cluster)
+        await self._wait(op or {}, ALLOYDB)
+        instance = {
+            "instanceType": "PRIMARY",
+            "availabilityType": "ZONAL",
+            "machineConfig": {"cpuCount": 1},
+            "databaseFlags": {
+                "alloydb.iam_authentication": "on",
+                "google_ml_integration.enable_model_support": "on",
+                "google_ml_integration.enable_ai_query_engine": "on",
+            },
+            "pscInstanceConfig": {
+                "allowedConsumerProjects": [self.s.project_id],
+                "pscAutoConnections": [{
+                    "consumerProject": self.s.project_id,
+                    "consumerNetwork": self.s.vpc_network if self.s.vpc_network.startswith("projects/")
+                    else f"projects/{self.s.project_id}/global/networks/{self.s.vpc_network}",
+                }],
+            },
+            "labels": labels,
+        }
+        try:
+            op = await self._call("POST", f"{ALLOYDB}/{self._cluster(resource_id)}/instances?instanceId=primary",
+                                  json=instance)
+            await self._wait(op or {}, ALLOYDB)
+        except AlreadyExistsError:
+            pass
+
+    async def ensure_db_users(self, resource_id: str, *, superuser: str, runtime: str) -> None:
+        base = f"{ALLOYDB}/{self._cluster(resource_id)}/users"
+        for user, roles in ((superuser, ["alloydbsuperuser"]), (runtime, [])):
+            try:
+                await self._call("POST", f"{base}?userId={_q(user)}",
+                                 json={"userType": "ALLOYDB_IAM_USER", "databaseRoles": roles})
+            except AlreadyExistsError:
+                pass
+
+    async def _run_statements(self, resource_id: str, user: str, credentials: Any,
+                              statements: Sequence[Statement]) -> list[list[dict]]:
+        from google.cloud.alloydbconnector import AsyncConnector
+
+        uri = f"{self._cluster(resource_id)}/instances/primary"
+        out: list[list[dict]] = []
+        async with AsyncConnector(credentials=credentials, enable_iam_auth=True, ip_type="PSC",
+                                  refresh_strategy="lazy") as connector:
+            conn = await connector.connect(uri, "asyncpg", user=user, db="postgres")
+            try:
+                async with conn.transaction():
+                    for sql, args in statements:
+                        head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
+                        if args or head in {"SELECT", "WITH"}:
+                            out.append([dict(r) for r in await conn.fetch(sql, *args)])
+                        else:  # simple-query protocol: multi-statement scripts allowed
+                            await conn.execute(sql)
+                            out.append([])
+            finally:
+                await conn.close()
+        return out
+
+    async def platform_transaction(self, resource_id: str, statements: Sequence[Statement]) -> list[list[dict]]:
+        return await self._run_statements(resource_id, self.s.publisher_db_user, self.creds, statements)
+
+    async def tenant_transaction(self, resource_id: str, *, runtime_sa_email: str, db_role: str,
+                                 statements: Sequence[Statement]) -> list[list[dict]]:
+        from google.auth import impersonated_credentials
+
+        if db_role != runtime_sa_email.removesuffix(".gserviceaccount.com"):
+            raise ValueError("tenant login role must be the runtime service account's IAM role")
+        tenant_creds = impersonated_credentials.Credentials(
+            source_credentials=self.creds, target_principal=runtime_sa_email,
+            target_scopes=[CLOUD_PLATFORM, ALLOYDB_LOGIN], lifetime=900,
+        )
+        return await self._run_statements(resource_id, db_role, tenant_creds, statements)
+
+    # ------------------------------------------------------------------ IAM & storage folders
+    async def ensure_service_account(self, account_id: str, *, display_name: str, description: str) -> str:
+        email = f"{account_id}@{self.s.project_id}.iam.gserviceaccount.com"
+        try:
+            await self._call("POST", f"{IAM}/projects/{self.s.project_id}/serviceAccounts", json={
+                "accountId": account_id,
+                "serviceAccount": {"displayName": display_name, "description": description},
+            })
+        except AlreadyExistsError:
+            pass
+        for _ in range(10):  # IAM is eventually consistent right after creation
+            if await self._call("GET", f"{IAM}/projects/{self.s.project_id}/serviceAccounts/{email}", ok404=True):
+                return email
+            await asyncio.sleep(2)
+        raise RuntimeError(f"service account {email} not visible after creation")
+
+    async def allow_publisher_on_service_account(self, sa_email: str) -> None:
+        base = f"{IAM}/projects/{self.s.project_id}/serviceAccounts/{sa_email}"
+        member = f"serviceAccount:{self.s.publisher_sa}"
+
+        def mutate(p: dict) -> bool:
+            changed = _add_member(p, "roles/iam.serviceAccountUser", member)
+            return _add_member(p, "roles/iam.serviceAccountTokenCreator", member) or changed
+        await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy", mutate)
+
+    async def grant_runtime_project_roles(self, sa_email: str, roles: Sequence[str]) -> None:
+        base = f"{CRM}/projects/{self.s.project_id}"
+        member = f"serviceAccount:{sa_email}"
+
+        def mutate(p: dict) -> bool:
+            p["version"] = 3  # keep conditional bindings intact
+            changed = False
+            for role in roles:
+                changed = _add_member(p, role, member) or changed
+            return changed
+        await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy", mutate,
+                                  get_body={"options": {"requestedPolicyVersion": 3}})
+
+    async def ensure_managed_folder(self, prefix: str, *, member: str, role: str) -> None:
+        base = f"{GCS}/b/{self.s.state_bucket}/managedFolders"
+        try:
+            await self._call("POST", base, json={"name": prefix})
+        except AlreadyExistsError:
+            pass
+        iam = f"{base}/{_q(prefix)}/iam"
+
+        def mutate(p: dict) -> bool:
+            return _add_member(p, role, member)
+        await self._update_policy(iam, iam, mutate, method_get="GET", method_set="PUT", wrap=False)
+
+    # ------------------------------------------------------------------ build
+    async def build_image(self, *, source_url: str, source_sha256: str, image: str,
+                          labels: dict[str, str]) -> str:
+        tag = f"{image}:{source_sha256[:16]}"
+        fetch = (
+            "set -euo pipefail; "
+            "curl -fsSL --max-filesize 52428800 \"$$SRC_URL\" -o /workspace/src.tgz; "
+            "echo \"$$SRC_SHA256  /workspace/src.tgz\" | sha256sum -c -; "
+            "mkdir -p /workspace/src; tar -xzf /workspace/src.tgz -C /workspace/src --no-same-owner; "
+            "rm -f /workspace/src.tgz"
+        )
+        build = {
+            "steps": [
+                {"name": "gcr.io/cloud-builders/gcloud", "entrypoint": "bash", "args": ["-c", fetch],
+                 "env": [f"SRC_URL={source_url}", f"SRC_SHA256={source_sha256}"]},
+                {"name": "gcr.io/cloud-builders/docker", "args": ["build", "-t", tag, "/workspace/src"]},
+            ],
+            "images": [tag],
+            "serviceAccount": f"projects/{self.s.project_id}/serviceAccounts/{self.s.builder_sa}",
+            "options": {"logging": "CLOUD_LOGGING_ONLY", "substitutionOption": "ALLOW_LOOSE"},
+            "timeout": "1200s",
+            "tags": [f"{k}-{v}"[:128] for k, v in sorted(labels.items())],
+        }
+        op = await self._call("POST", f"{BUILD}/{self.parent}/builds", json=build)
+        result = await self._wait(op or {}, BUILD, timeout_s=1500)
+        if result.get("status") != "SUCCESS":
+            raise RuntimeError(f"build {result.get('id')} finished with status {result.get('status')}")
+        for img in (result.get("results") or {}).get("images", []):
+            if img.get("name") == tag and str(img.get("digest", "")).startswith("sha256:"):
+                return f"{image}@{img['digest']}"
+        raise RuntimeError("build succeeded but returned no image digest")
+
+    # ------------------------------------------------------------------ Cloud Run + IAP
+    def _svc(self, rid: str) -> str:
+        return f"{self.parent}/services/{rid}"
+
+    @staticmethod
+    def _norm_service(svc: dict) -> dict:
+        return {"name": svc.get("name", "").rsplit("/", 1)[-1], "labels": svc.get("labels") or {},
+                "url": svc.get("uri")}
+
+    async def get_service(self, resource_id: str) -> dict | None:
+        svc = await self._call("GET", f"{RUN2}/{self._svc(resource_id)}", ok404=True)
+        return None if svc is None else self._norm_service(svc)
+
+    async def deploy_service(self, resource_id: str, manifest_yaml: str, *, exists: bool) -> str:
+        body = yaml.safe_load(manifest_yaml)
+        knative = (f"https://{self.s.region}-run.googleapis.com/apis/serving.knative.dev/v1/"
+                   f"namespaces/{self.s.project_id}/services")
+        if exists:
+            await self._call("PUT", f"{knative}/{resource_id}", json=body)
+        else:
+            await self._call("POST", knative, json=body)
+        # Only the IAP service agent may invoke app services (Z3 T18): replace, never append.
+        iap_agent = f"serviceAccount:service-{self.s.project_number}@gcp-sa-iap.iam.gserviceaccount.com"
+        base = f"{RUN2}/{self._svc(resource_id)}"
+
+        def mutate(p: dict) -> bool:
+            others = [b for b in p.get("bindings", []) if b.get("role") != INVOKER]
+            p["bindings"] = others + [{"role": INVOKER, "members": [iap_agent]}]
+            return True
+        await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy", mutate, method_get="GET")
+        deadline = time.monotonic() + 600
+        while time.monotonic() < deadline:
+            svc = await self._call("GET", f"{knative}/{resource_id}") or {}
+            conds = {c.get("type"): c for c in (svc.get("status") or {}).get("conditions", [])}
+            ready = conds.get("Ready", {})
+            if ready.get("status") == "True" and svc.get("status", {}).get("url"):
+                return svc["status"]["url"]
+            if ready.get("status") == "False" and ready.get("reason") not in (None, "", "Deploying"):
+                raise RuntimeError(f"deploy failed: {ready.get('reason')}: {ready.get('message')}")
+            await asyncio.sleep(3)
+        raise TimeoutError("service did not become ready within 10 minutes")
+
+    async def grant_iap_access(self, resource_id: str, *, member: str, role: str) -> None:
+        base = f"{IAP}/projects/{self.s.project_number}/iap_web/cloud_run-{self.s.region}/services/{resource_id}"
+        await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy",
+                                  lambda p: _add_member(p, role, member), get_body={})
+
+    async def list_services(self, owner_label: str) -> list[dict]:
+        out: list[dict] = []
+        token = ""
+        while True:
+            url = f"{RUN2}/{self.parent}/services?pageSize=500" + (f"&pageToken={_q(token)}" if token else "")
+            page = await self._call("GET", url) or {}
+            for svc in page.get("services", []):
+                n = self._norm_service(svc)
+                if n["labels"].get("vibe_owner_id") == owner_label:
+                    out.append(n)
+            token = page.get("nextPageToken", "")
+            if not token:
+                return out
+
+    async def delete_service(self, resource_id: str) -> None:
+        op = await self._call("DELETE", f"{RUN2}/{self._svc(resource_id)}", ok404=True)
+        if op:
+            await self._wait(op, RUN2)

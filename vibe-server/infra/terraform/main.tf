@@ -6,7 +6,9 @@
 #   2. Project-scoped Org Policies blocking SA JSON keys & public VM IPs
 #   3. Shared VPC + Cloud Run East-West DENY firewall + AlloyDB Auto-PSC Policy
 #   4. Hierarchical Namespace GCS bucket (`<project_id>-vibe-state`, no public access)
-#   5. Artifact Registry (`vibe-apps`) + `sa-vibe-provisioner` / `sa-vibe-deployer` SAs
+#   5. Artifact Registry (`vibe-apps`)
+#   6. `vibe-publisher` Cloud Run service (`sa-vibe-publisher`) + `sa-vibe-builder`: builders
+#      hold ONLY `roles/run.invoker` on the publisher; it provisions & deploys server-side.
 # ============================================================================
 
 terraform {
@@ -169,7 +171,7 @@ resource "google_compute_firewall" "allow_egress_to_alloydb_psc" {
 
   allow {
     protocol = "tcp"
-    ports    = ["5432"]
+    ports    = ["5432", "5433"] # 5433 = AlloyDB connector / Auth Proxy server-side port
   }
 }
 
@@ -198,6 +200,17 @@ resource "google_storage_bucket" "vibe_state" {
     enabled = true
   }
 
+  # Backstop for abandoned uploads (the publisher deletes staging objects after success).
+  lifecycle_rule {
+    condition {
+      age            = 1
+      matches_prefix = ["cloudbuild-staging/"]
+    }
+    action {
+      type = "Delete"
+    }
+  }
+
   depends_on = [google_project_service.apis]
 }
 
@@ -210,56 +223,167 @@ resource "google_artifact_registry_repository" "vibe_apps" {
   depends_on    = [google_project_service.apis]
 }
 
-# 7. Isolated Cloud Build Staging Managed Folder (Zero Access to `tenants/*`)
-resource "google_storage_managed_folder" "cloudbuild_staging" {
-  bucket        = google_storage_bucket.vibe_state.name
-  name          = "cloudbuild-staging/"
-  force_destroy = true
+# 7. Service accounts: `sa-vibe-publisher` (runs the publisher) and `sa-vibe-builder` (runs builds)
+data "google_project" "housing" {
+  project_id = var.project_id
 }
 
-# 8. Least-Privilege Housing Build & Schema-Migration Service Accounts
-resource "google_service_account" "vibe_provisioner" {
-  account_id   = "sa-vibe-provisioner"
-  display_name = "Vibe VPC Schema Bootstrap & Migration Runner"
+resource "google_service_account" "vibe_publisher" {
+  account_id   = "sa-vibe-publisher"
+  display_name = "Vibe Publisher (server-side provisioning & deploy)"
 }
 
-resource "google_service_account" "vibe_deployer" {
-  account_id   = "sa-vibe-deployer"
-  display_name = "Vibe Cloud Build Image Builder"
+resource "google_service_account" "vibe_builder" {
+  account_id   = "sa-vibe-builder"
+  display_name = "Vibe Cloud Build Image Builder (no storage access)"
 }
 
-# `sa-vibe-deployer` ONLY builds & pushes immutable container images:
-#   - ZERO `roles/iam.serviceAccountUser` (blocks transitive `actAs` escalation)
-#   - ZERO `roles/run.admin` or `roles/alloydb.client`
-#   - ZERO project/bucket-wide GCS access (scoped strictly to `cloudbuild-staging/`)
-resource "google_project_iam_member" "deployer_roles" {
+# The default compute SA holds Editor by default; strip it so it is never an escalation path (Z3 T15).
+resource "google_project_default_service_accounts" "deprivilege" {
+  project        = var.project_id
+  action         = "DEPRIVILEGE"
+  restore_policy = "REVERT_AND_IGNORE_FAILURE"
+  depends_on     = [google_project_service.apis]
+}
+
+# `sa-vibe-publisher`: everything builders used to need, held by ONE audited service.
+resource "google_project_iam_member" "publisher_roles" {
   for_each = toset([
-    "roles/artifactregistry.writer",
-    "roles/logging.logWriter",
-  ])
-  project = var.project_id
-  role    = each.value
-  member  = "serviceAccount:${google_service_account.vibe_deployer.email}"
-}
-
-resource "google_storage_managed_folder_iam_member" "deployer_staging_access" {
-  bucket         = google_storage_bucket.vibe_state.name
-  managed_folder = google_storage_managed_folder.cloudbuild_staging.name
-  role           = "roles/storage.objectAdmin"
-  member         = "serviceAccount:${google_service_account.vibe_deployer.email}"
-}
-
-# `sa-vibe-provisioner` ONLY connects to clusters that explicitly grant it an IAM DB user:
-#   - ZERO `roles/alloydb.admin` (cannot delete clusters or alter cluster IAM)
-#   - ZERO project/bucket-wide GCS access (snapshot access granted per tenant folder)
-resource "google_project_iam_member" "provisioner_roles" {
-  for_each = toset([
+    "roles/alloydb.admin",
     "roles/alloydb.client",
     "roles/alloydb.databaseUser",
+    "roles/iam.serviceAccountAdmin",
+    "roles/run.admin",
+    "roles/iap.admin",
+    "roles/cloudbuild.builds.editor",
     "roles/serviceusage.serviceUsageConsumer",
     "roles/logging.logWriter",
   ])
   project = var.project_id
   role    = each.value
-  member  = "serviceAccount:${google_service_account.vibe_provisioner.email}"
+  member  = "serviceAccount:${google_service_account.vibe_publisher.email}"
+}
+
+# Delegated grants: the publisher may only add/remove the three runtime roles (never Owner/Editor).
+resource "google_project_iam_member" "publisher_delegated_grants" {
+  project = var.project_id
+  role    = "roles/resourcemanager.projectIamAdmin"
+  member  = "serviceAccount:${google_service_account.vibe_publisher.email}"
+
+  condition {
+    title       = "vibe-runtime-roles-only"
+    description = "Publisher may only grant the per-app runtime roles."
+    expression  = "api.getAttribute('iam.googleapis.com/modifiedGrantsByRole', []).hasOnly(['roles/alloydb.client', 'roles/alloydb.databaseUser', 'roles/serviceusage.serviceUsageConsumer'])"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "publisher_bucket_admin" {
+  bucket = google_storage_bucket.vibe_state.name
+  role   = "roles/storage.admin"
+  member = "serviceAccount:${google_service_account.vibe_publisher.email}"
+}
+
+# Signs V4 upload/download URLs with its own identity (no keys).
+resource "google_service_account_iam_member" "publisher_self_token_creator" {
+  service_account_id = google_service_account.vibe_publisher.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:${google_service_account.vibe_publisher.email}"
+}
+
+resource "google_service_account_iam_member" "publisher_runs_builds_as_builder" {
+  service_account_id = google_service_account.vibe_builder.name
+  role               = "roles/iam.serviceAccountUser"
+  member             = "serviceAccount:${google_service_account.vibe_publisher.email}"
+}
+
+# `sa-vibe-builder` ONLY pushes images. ZERO storage access: sources arrive via a per-object,
+# sha256-pinned signed URL, so one tenant's build can never read another tenant's upload (Z3 T14).
+resource "google_artifact_registry_repository_iam_member" "builder_push" {
+  location   = google_artifact_registry_repository.vibe_apps.location
+  repository = google_artifact_registry_repository.vibe_apps.name
+  role       = "roles/artifactregistry.writer"
+  member     = "serviceAccount:${google_service_account.vibe_builder.email}"
+}
+
+resource "google_project_iam_member" "builder_logs" {
+  project = var.project_id
+  role    = "roles/logging.logWriter"
+  member  = "serviceAccount:${google_service_account.vibe_builder.email}"
+}
+
+# 8. The publisher service: private (IAM-gated) Cloud Run, reachable by builders with run.invoker.
+locals {
+  publisher_env = {
+    VIBE_PROJECT_ID           = var.project_id
+    VIBE_PROJECT_NUMBER       = data.google_project.housing.number
+    VIBE_REGION               = var.region
+    VIBE_STATE_BUCKET         = google_storage_bucket.vibe_state.name
+    VIBE_VPC_NETWORK          = google_compute_network.vibe_vpc.name
+    VIBE_VPC_SUBNET           = google_compute_subnetwork.cloudrun_egress.name
+    VIBE_PUBLISHER_SA         = google_service_account.vibe_publisher.email
+    VIBE_BUILDER_SA           = google_service_account.vibe_builder.email
+    VIBE_ALLOWED_DOMAINS      = join(",", var.allowed_email_domains)
+    VIBE_TEAM_SHARE_PRINCIPAL = var.team_share_principal
+  }
+}
+
+resource "google_cloud_run_v2_service" "publisher" {
+  count                = var.publisher_image != "" ? 1 : 0
+  name                 = "vibe-publisher"
+  location             = var.region
+  ingress              = "INGRESS_TRAFFIC_ALL"
+  invoker_iam_disabled = false # Cloud Run must verify every caller's ID token (Z3 T11)
+  deletion_protection  = false
+
+  template {
+    service_account                  = google_service_account.vibe_publisher.email
+    timeout                          = "3600s"
+    max_instance_request_concurrency = 20
+
+    scaling {
+      min_instance_count = 0
+      max_instance_count = 5
+    }
+
+    vpc_access {
+      egress = "PRIVATE_RANGES_ONLY"
+      network_interfaces {
+        network    = google_compute_network.vibe_vpc.id
+        subnetwork = google_compute_subnetwork.cloudrun_egress.id
+      }
+    }
+
+    containers {
+      image = var.publisher_image
+
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "1Gi"
+        }
+      }
+
+      dynamic "env" {
+        for_each = local.publisher_env
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+    }
+  }
+
+  depends_on = [
+    google_project_iam_member.publisher_roles,
+    google_storage_bucket_iam_member.publisher_bucket_admin,
+  ]
+}
+
+resource "google_cloud_run_v2_service_iam_member" "publisher_invokers" {
+  for_each = var.publisher_image != "" ? toset(var.builder_principals) : toset([])
+  project  = var.project_id
+  location = var.region
+  name     = google_cloud_run_v2_service.publisher[0].name
+  role     = "roles/run.invoker"
+  member   = each.value
 }

@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "vibe-server",
   "displayName": "Vibe Server",
-  "version": "1.0.0",
-  "description": "Platform-Admin Housing Project Terraform (`infra/terraform/`) and `vibe-admin-bootstrap` skill for authoring `<org>-vibe-workgroup` skills.",
+  "version": "1.1.0",
+  "description": "Platform-Admin Housing Project Terraform (`infra/terraform/`, incl. the private `vibe-publisher` Cloud Run service) and `vibe-admin-bootstrap` skill for authoring local-first `<org>-vibe-workgroup` skills.",
   "author": {
     "name": "edemir",
     "url": "https://github.com/edemir/vibe-with-alloy"

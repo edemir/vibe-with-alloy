@@ -4,8 +4,10 @@ metadata:
   name: ${RESOURCE_ID} # canonical: vibe--<owner_slug>--<app_slug>
   labels:
     vibe_owner: "${OWNER_SLUG}"
+    vibe_owner_id: "${OWNER_LABEL}" # 128-bit ownership anchor checked by vibe-publisher
     vibe_app: "${APP_SLUG}"
-    managed_by: "vibe-housing"
+    vibe_published: "${PUBLISHED_DAY}"
+    managed_by: "vibe-publisher"
   annotations:
     run.googleapis.com/ingress: all
     run.googleapis.com/iap-enabled: "true"
@@ -36,6 +38,8 @@ spec:
               value: "0"
             - name: VIBE_DB_POOL_MAX
               value: "10"
+            - name: VIBE_MODE
+              value: "cloud"
             - name: VIBE_PROJECT_ID
               value: "${PROJECT_ID}"
             - name: VIBE_STATE_FOLDER

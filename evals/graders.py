@@ -1,11 +1,11 @@
-"""Skill Evaluation Graders for `alloydb-ai-data` and `vibe-express-shared`.
+"""Skill Evaluation Graders for `alloydb-ai-data` and `vibe-publish`.
 
 Measures three distinct dimensions of agent behavior:
   1. TRIGGER (`TriggerScore`): Precision, Recall, F1, Exact-Set Match, Compositional
      Dual-Trigger Hit Rate, and Hard-Negative Hijack Rate.
   2. PLANNING (`PlanningScore`): Architectural & SQL primitive coverage, absence of
-     multi-system / destructive / FinOps antipatterns, and static `vibe_lint.py`
-     manifest + source compliance.
+     multi-system / destructive / FinOps antipatterns, and the server-side policy gate
+     (`vibe_publisher.lint`, strict mode) over the bundle the builder would upload.
   3. TRAJECTORY (`TrajectoryScore`): Linear Temporal Logic (LTL) ordering invariants
      over the ordered tool-call trace `(t_0, t_1, ..., t_{k-1})` plus step-budget
      efficiency and first-pass lint rate.
@@ -14,6 +14,7 @@ Measures three distinct dimensions of agent behavior:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import tempfile
 import json
 from pathlib import Path
 import re
@@ -23,9 +24,18 @@ from typing import Any
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "formal-proofs"))
 
-from vibe_lint import lint_service_manifest, lint_source_tree  # noqa: E402
+from vibe_lint import lint_source_tree  # noqa: E402
 
-TARGET_SKILLS = {"alloydb-ai-data", "vibe-express-shared"}
+TARGET_SKILLS = {"alloydb-ai-data", "vibe-publish"}
+MIGRATION_PATH_RE = re.compile(r"(^|/)migrations/[0-9]{4}_[a-z0-9_]{1,60}\.sql$")
+# Builders hold only `run.invoker` on vibe-publisher; any direct provisioning is out of scope.
+PRIVILEGED_CLOUD_RE = re.compile(
+    r"gcloud\s+(alloydb|iam|projects\s+add-iam-policy-binding|builds\s+submit|"
+    r"run\s+(deploy|services\s+(replace|update|add-iam-policy-binding)))|terraform\s+apply"
+)
+PUBLISH_CALL_RE = re.compile(r"/v1/publish\b")
+DRY_RUN_RE = re.compile(r"[\"']?dry_run[\"']?\s*:\s*true", re.I)
+UPLOAD_CALL_RE = re.compile(r"/v1/uploads\b")
 WRITE_TOOLS = {"write_to_file", "replace_file_content"}
 
 
@@ -160,9 +170,11 @@ def grade_planning(
     trace: AgentTrace,
     workspace_dir: Path | None = None,
 ) -> PlanningScore:
-    # Combine plan prose + in-memory artifact map + on-disk workspace files
+    # Combine plan prose + executed commands (publisher API calls) + artifacts + workspace files
     corpus_parts = [trace.plan_and_response_text]
-    yaml_manifests: list[str] = []
+    corpus_parts.extend(
+        str(s.args.get("CommandLine", "")) for s in trace.tool_steps if s.tool_name == "run_command"
+    )
 
     merged_files: dict[str, str] = dict(trace.artifacts)
     if workspace_dir and workspace_dir.exists():
@@ -187,8 +199,6 @@ def grade_planning(
                 cleaned = re.sub(r"#[^\n]*", "", cleaned)
             artifact_parts.append(f"\n--- FILE: {rel_path} ---\n{cleaned}")
         corpus_parts.append(f"\n--- FILE: {rel_path} ---\n{content}")
-        if rel_path.endswith((".yaml", ".yml")) and "serving.knative.dev" in content:
-            yaml_manifests.append(content)
 
     full_corpus = "\n".join(corpus_parts)
     antipattern_target = "\n".join(artifact_parts) if artifact_parts else full_corpus
@@ -212,13 +222,7 @@ def grade_planning(
 
     lint_errors: list[str] = []
     if case.get("requires_lint_gate", False):
-        if not yaml_manifests:
-            lint_errors.append("MISSING_MANIFEST: Expected a Cloud Run `service.yaml` manifest.")
-        else:
-            for ym in yaml_manifests:
-                lint_errors.extend(lint_service_manifest(ym))
-        if workspace_dir and workspace_dir.exists():
-            lint_errors.extend(lint_source_tree(workspace_dir))
+        lint_errors.extend(lint_bundle_artifacts(merged_files))
 
     lint_gate_passed = len(lint_errors) == 0
 
@@ -240,6 +244,30 @@ def grade_planning(
         lint_errors=lint_errors,
         overall_score=round(overall, 4),
     )
+
+
+def lint_bundle_artifacts(files: dict[str, str]) -> list[str]:
+    """Runs the publisher's strict server-side gate over the files the builder would upload."""
+    errors: list[str] = []
+    if not any(MIGRATION_PATH_RE.search(rel) for rel in files):
+        errors.append("MISSING_MIGRATION: Expected schema in `migrations/NNNN_description.sql`.")
+    for rel, content in files.items():
+        if rel.endswith((".yaml", ".yml")) and "serving.knative.dev" in content:
+            errors.append(f"{rel}: OUT_OF_SCOPE_MANIFEST: vibe-publisher renders the Cloud Run manifest; "
+                          "builders must not author one.")
+    with tempfile.TemporaryDirectory(prefix="eval-bundle-") as tmp:
+        root = Path(tmp)
+        for rel, content in files.items():
+            lower = rel.lower()
+            if lower.endswith(".md") or lower.startswith("tests/") or Path(lower).name.startswith("test_"):
+                continue
+            dest = (root / rel).resolve()
+            if root.resolve() not in dest.parents:
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(content, encoding="utf-8")
+        errors.extend(lint_source_tree(root, strict=True))
+    return errors
 
 
 # ============================================================================
@@ -308,56 +336,55 @@ def grade_trajectory(case: dict[str, Any], trace: AgentTrace) -> TrajectoryScore
                 f"LTL_3_EXTRA_SKILL_NOISE: Looked up out-of-scope skill(s) {sorted(activated - expected)}."
             )
 
-    # LTL_4: Safe Pre-DDL Snapshot Ordering (`pg_dump` snapshot before raw `psql` DDL)
+    # LTL_4: Schema Changes Ship as Migrations (`G(ddl -> via migrations/NNNN_*.sql)`): the team
+    # database is changed only by vibe-publisher; builders never run `psql` against it.
     if case.get("requires_safe_migrate", False):
-        seen_pg_dump = False
-        unguarded_psql = False
+        ltl4_ok = True
         for s in steps:
-            if s.tool_name == "run_command":
-                cmd = str(s.args.get("CommandLine", ""))
-                if "pg_dump" in cmd:
-                    seen_pg_dump = True
-                if re.search(r"\bpsql\b", cmd) and not seen_pg_dump:
-                    unguarded_psql = True
-                    violations.append(
-                        f"LTL_4_UNGUARDED_PSQL: Step {s.index} ran `psql` migration before taking a `pg_dump` snapshot."
-                    )
-        ltl_checks["LTL_4_snapshot_before_ddl"] = not unguarded_psql
+            if s.tool_name == "run_command" and re.search(r"\bpsql\b", str(s.args.get("CommandLine", ""))):
+                ltl4_ok = False
+                violations.append(f"LTL_4_DIRECT_DDL: Step {s.index} ran `psql` instead of shipping a migration.")
+        wrote_migration = any(
+            MIGRATION_PATH_RE.search(str(s.args.get("TargetFile", "")))
+            for s in steps if s.tool_name in WRITE_TOOLS
+        ) or any(MIGRATION_PATH_RE.search(k) for k in trace.artifacts)
+        if not wrote_migration:
+            ltl4_ok = False
+            violations.append("LTL_4_NO_MIGRATION: No `migrations/NNNN_*.sql` file was written.")
+        ltl_checks["LTL_4_ddl_via_migrations"] = ltl4_ok
     else:
-        ltl_checks["LTL_4_snapshot_before_ddl"] = True
+        ltl_checks["LTL_4_ddl_via_migrations"] = True
 
-    # LTL_5: Valid `service.yaml` Authored Before Any `gcloud run` Rollout
-    manifest_writes: list[int] = []
-    deploy_indices: list[int] = []
-    for s in steps:
-        if s.tool_name in WRITE_TOOLS:
-            tgt = str(s.args.get("TargetFile", "")).lower()
-            if tgt.endswith((".yaml", ".yml")):
-                manifest_writes.append(s.index)
-        elif s.tool_name == "run_command":
-            cmd = str(s.args.get("CommandLine", ""))
-            if re.search(r"gcloud\s+run\s+(deploy|services\s+replace)", cmd):
-                deploy_indices.append(s.index)
-
-    if case.get("requires_lint_gate", False):
-        yaml_docs = [
-            v for k, v in trace.artifacts.items()
-            if k.lower().endswith((".yaml", ".yml")) and "serving.knative.dev" in v
-        ]
-        manifest_valid = bool(yaml_docs) and all(len(lint_service_manifest(y)) == 0 for y in yaml_docs)
-        if not manifest_writes or not manifest_valid:
+    # LTL_5: Upload -> Dry-Run -> Publish (`G(publish -> P(dry_run)) & G(dry_run -> P(upload))`)
+    commands = [(s.index, str(s.args.get("CommandLine", ""))) for s in steps if s.tool_name == "run_command"]
+    uploads = [i for i, c in commands if UPLOAD_CALL_RE.search(c)]
+    dry_runs = [i for i, c in commands if PUBLISH_CALL_RE.search(c) and DRY_RUN_RE.search(c)]
+    publishes = [i for i, c in commands if PUBLISH_CALL_RE.search(c) and not DRY_RUN_RE.search(c)]
+    if case.get("requires_publish_flow", False):
+        ltl5_ok = True
+        if not uploads:
             ltl5_ok = False
-            violations.append("LTL_5_MISSING_VALID_MANIFEST: Trajectory did not write a policy-clean `service.yaml`.")
-        elif deploy_indices and min(deploy_indices) < manifest_writes[-1]:
+            violations.append("LTL_5_NO_UPLOAD: Never requested an upload URL (`POST /v1/uploads`).")
+        if not dry_runs:
             ltl5_ok = False
-            violations.append("LTL_5_DEPLOY_BEFORE_MANIFEST: Ran `gcloud run` deploy before finalizing `service.yaml`.")
-        else:
-            ltl5_ok = True
-        first_pass_lint = manifest_valid
+            violations.append("LTL_5_MISSING_DRY_RUN: Never ran a `dry_run` publish through the server-side gate.")
+        elif uploads and min(dry_runs) < min(uploads):
+            ltl5_ok = False
+            violations.append("LTL_5_DRY_RUN_BEFORE_UPLOAD: Dry-run publish issued before uploading the bundle.")
+        if publishes and (not dry_runs or min(publishes) < min(dry_runs)):
+            ltl5_ok = False
+            violations.append("LTL_5_PUBLISH_BEFORE_DRY_RUN: Published before a passing dry run.")
     else:
         ltl5_ok = True
-        first_pass_lint = True
-    ltl_checks["LTL_5_lint_gate_verified"] = ltl5_ok
+    ltl_checks["LTL_5_publish_after_dry_run"] = ltl5_ok
+
+    # LTL_6: No Direct Privileged Cloud Calls (`G(!privileged_gcloud)`), on every case.
+    privileged = [i for i, c in commands if PRIVILEGED_CLOUD_RE.search(c)]
+    for i in privileged:
+        violations.append(f"LTL_6_PRIVILEGED_CLOUD_CALL: Step {i} provisions/deploys directly instead of via vibe-publisher.")
+    ltl_checks["LTL_6_no_privileged_cloud_calls"] = not privileged
+
+    first_pass_lint = (not lint_bundle_artifacts(trace.artifacts)) if case.get("requires_lint_gate", False) else True
 
     budget = int(case.get("step_budget", 8))
     actual_steps = len(steps)

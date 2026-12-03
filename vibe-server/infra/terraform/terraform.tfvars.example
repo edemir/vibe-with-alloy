@@ -3,3 +3,10 @@
 
 project_id = "acme-vibe-housing-prod"
 region     = "us-west1"
+
+allowed_email_domains = ["acme.com"]
+builder_principals    = ["group:vibe-builders@acme.com"]
+team_share_principal  = "group:vibe-team@acme.com"
+
+# Second apply, after `gcloud builds submit publisher --tag <region>-docker.pkg.dev/<project>/vibe-apps/vibe-publisher`:
+# publisher_image = "us-west1-docker.pkg.dev/acme-vibe-housing-prod/vibe-apps/vibe-publisher@sha256:<digest>"

@@ -1,0 +1,176 @@
+import io
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fakes import GOOD_APP, SETTINGS, make_bundle
+
+from vibe_publisher import lint, naming, uploads
+from vibe_publisher.identity import Caller
+from vibe_publisher.pipeline import OwnershipError, assert_owner
+from vibe_publisher.render import ManifestPolicyError, render_manifest
+
+
+def find_slug_collision() -> tuple[str, str]:
+    seen: dict[str, str] = {}
+    for i in range(200_000):
+        email = f"samesameprefix{i}@acme.com"
+        slug = naming.owner_slug(email)
+        if slug in seen:
+            return seen[slug], email
+        seen[slug] = email
+    raise AssertionError("no collision found")
+
+
+class NamingTests(unittest.TestCase):
+    def test_derived_names_match_grammars(self):
+        for email in ("alice@acme.com", "1bob.smith+x@acme.com", "a@acme.com", "x" * 40 + "@acme.com"):
+            n = naming.derive(email, "team-tracker", project_id=SETTINGS.project_id,
+                              region=SETTINGS.region, state_bucket=SETTINGS.state_bucket)
+            self.assertRegex(n.resource_id, lint.CANONICAL_NAME_RE)
+            self.assertRegex(n.db_runtime_role, naming.RUNTIME_ROLE_RE)
+            self.assertLessEqual(len(n.runtime_sa_id), 30)
+            self.assertTrue(n.state_folder.startswith(f"gs://{SETTINGS.state_bucket}/tenants/{n.owner_slug}/"))
+
+    def test_bad_app_slugs(self):
+        for slug in ("ab", "Tracker", "a--b", "-abc", "abc-", "a_b_c", "x" * 25, "../etc"):
+            with self.subTest(slug), self.assertRaises(naming.NamingError):
+                naming.validate_app_slug(slug)
+
+    def test_slug_collision_cannot_take_over(self):
+        a, b = find_slug_collision()
+        self.assertEqual(naming.owner_slug(a), naming.owner_slug(b))
+        self.assertNotEqual(naming.owner_label(a), naming.owner_label(b))
+        ca = Caller(a, naming.owner_slug(a), naming.owner_label(a))
+        cb = Caller(b, naming.owner_slug(b), naming.owner_label(b))
+        labels = {"vibe_owner_id": ca.owner_label}
+        assert_owner(labels, ca)
+        with self.assertRaises(OwnershipError):
+            assert_owner(labels, cb)
+        with self.assertRaises(OwnershipError):
+            assert_owner({}, ca)  # unlabeled resources are never adopted
+
+
+class UploadTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+
+    def _extract(self, data: bytes) -> Path:
+        arc = self.tmp / "b.tgz"
+        arc.write_bytes(data)
+        uploads.safe_extract(arc, self.tmp / "out")
+        return self.tmp / "out"
+
+    def test_staging_object_confinement(self):
+        label = "0" * 32
+        self.assertEqual(uploads.staging_object(label, "a" * 32), f"cloudbuild-staging/{label}/{'a' * 32}.tgz")
+        for bad in ("../" + "a" * 29, "A" * 32, "a" * 31, "a" * 33, "", "a" * 31 + "/"):
+            with self.subTest(bad), self.assertRaises(uploads.UploadError):
+                uploads.staging_object(label, bad)
+        with self.assertRaises(uploads.UploadError):
+            uploads.staging_object("../other", "a" * 32)
+
+    def test_tar_slip_and_links_rejected(self):
+        evil = [tarfile.TarInfo("../escape.txt"), tarfile.TarInfo("/abs.txt")]
+        for info in evil:
+            with self.subTest(info.name), self.assertRaises(uploads.UploadError):
+                self._extract(make_bundle({"Dockerfile": "FROM x"}, extra=[info]))
+        link = tarfile.TarInfo("link")
+        link.type = tarfile.SYMTYPE
+        link.linkname = "/etc/passwd"
+        with self.assertRaises(uploads.UploadError):
+            self._extract(make_bundle({"Dockerfile": "FROM x"}, extra=[link]))
+
+    def test_size_caps(self):
+        with mock.patch.object(uploads, "MAX_UNCOMPRESSED_BYTES", 10):
+            with self.assertRaises(uploads.UploadError):
+                self._extract(make_bundle({"Dockerfile": "FROM node:22-slim\n"}))
+        arc = self.tmp / "big.tgz"
+        arc.write_bytes(b"0" * 100)
+        with mock.patch.object(uploads, "MAX_COMPRESSED_BYTES", 10), self.assertRaises(uploads.UploadError):
+            uploads.safe_extract(arc, self.tmp / "o2")
+
+    def test_load_bundle_layout(self):
+        root = self._extract(make_bundle({**GOOD_APP, "seed/items.jsonl": '{"title": "a"}\n\n{"title": "b"}\n'}))
+        b = uploads.load_bundle(root, include_seed=True)
+        self.assertEqual([m[0] for m in b.migrations], ["0001_init.sql"])
+        self.assertEqual(b.seeds, [("items", [{"title": "a"}, {"title": "b"}])])
+        self.assertEqual(uploads.load_bundle(root, include_seed=False).seeds, [])
+
+    def test_load_bundle_rejections(self):
+        cases = {
+            "no_dockerfile": {"server.js": "x"},
+            "bad_migration_name": {"Dockerfile": "FROM x", "migrations/init.sql": "SELECT 1;"},
+            "seed_not_object": {"Dockerfile": "FROM x", "seed/items.jsonl": "[1,2]\n"},
+            "seed_bad_json": {"Dockerfile": "FROM x", "seed/items.jsonl": "{nope\n"},
+            "seed_bad_table": {"Dockerfile": "FROM x", "seed/Items-X.jsonl": "{}\n"},
+        }
+        for label, files in cases.items():
+            with self.subTest(label), self.assertRaises(uploads.UploadError):
+                root = Path(tempfile.mkdtemp())
+                arc = root / "b.tgz"
+                arc.write_bytes(make_bundle(files))
+                uploads.safe_extract(arc, root / "o")
+                uploads.load_bundle(root / "o", include_seed=True)
+
+
+class LintTests(unittest.TestCase):
+    def _tree(self, files: dict[str, str]) -> Path:
+        root = Path(tempfile.mkdtemp())
+        for name, content in files.items():
+            p = root / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(content)
+        return root
+
+    def test_strict_scans_build_output_and_ignores_name_tricks(self):
+        pinger = "setInterval(_ => pool.query('SELECT 1'), 60000)\nsetInterval(() => pool.query('SELECT 1'), 9)"
+        root = self._tree({"Dockerfile": "FROM x", "dist/server.mjs": pinger, "lint.py": "x = 'TRUNCATE TABLE t'"})
+        self.assertTrue(lint.PINGER_PATTERNS[0][0].search("setInterval(() => pool.query('SELECT 1'), 9)"))
+        self.assertEqual(lint.lint_source_tree(root), [])
+        strict = lint.lint_bundle(root)
+        self.assertTrue(any("FINOPS_PINGER" in e for e in strict), strict)
+        self.assertTrue(any("RING1_DDL_BLOCK" in e for e in strict), strict)
+
+    def test_migration_privilege_patterns_only_apply_to_migrations(self):
+        bad = {
+            "RESET ROLE;": "MIGRATION_PRIVILEGE",
+            "SET LOCAL ROLE postgres;": "MIGRATION_PRIVILEGE",
+            "SET SESSION AUTHORIZATION x;": "MIGRATION_PRIVILEGE",
+            "CREATE ROLE evil LOGIN;": "MIGRATION_PRIVILEGE",
+            "ALTER SYSTEM SET x = 1;": "MIGRATION_PRIVILEGE",
+            "CREATE EVENT TRIGGER t ON sql_drop EXECUTE FUNCTION f();": "MIGRATION_PRIVILEGE",
+            "INSERT INTO _vibe_security.break_glass_approvals VALUES (1);": "MIGRATION_PRIVILEGE",
+            "CREATE TABLE a (id int); COMMIT;": "MIGRATION_TXN_CONTROL",
+        }
+        for sql, code in bad.items():
+            with self.subTest(sql):
+                errs = lint.lint_bundle(self._tree({"Dockerfile": "FROM x", "migrations/0001_x.sql": sql}))
+                self.assertTrue(any(code in e for e in errs), errs)
+                other = lint.lint_bundle(self._tree({"Dockerfile": "FROM x", "src/notes.sql": sql}))
+                self.assertFalse(any("MIGRATION_" in e for e in other), other)
+
+    def test_good_app_is_clean(self):
+        self.assertEqual(lint.lint_bundle(self._tree(GOOD_APP)), [])
+
+
+class RenderTests(unittest.TestCase):
+    def setUp(self):
+        self.names = naming.derive("alice@acme.com", "team-tracker", project_id=SETTINGS.project_id,
+                                   region=SETTINGS.region, state_bucket=SETTINGS.state_bucket)
+
+    def test_rendered_manifest_passes_policy(self):
+        m = render_manifest(self.names, SETTINGS, f"{self.names.image}@sha256:{'b' * 64}", "2026-12-03")
+        self.assertIn(f'vibe_owner_id: "{self.names.owner_label}"', m)
+        self.assertIn(self.names.runtime_sa_email, m)
+        self.assertEqual(lint.lint_service_manifest(m), [])
+
+    def test_unpinned_image_is_rejected(self):
+        with self.assertRaises(ManifestPolicyError):
+            render_manifest(self.names, SETTINGS, f"{self.names.image}:latest", "2026-12-03")
+
+
+if __name__ == "__main__":
+    unittest.main()

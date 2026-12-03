@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Calibration & Meta-Tests for the Trigger, Planning, and Trajectory Eval Suite.
 
-Verifies across all 25 benchmark prompts and synthetic adversarial traces that:
+Verifies across all benchmark prompts and synthetic adversarial traces that:
   1. Gold skill-aligned traces achieve 100% Trigger, Planning, and LTL Trajectory scores.
   2. Naive unskilled baseline traces (Pinecone/Elasticsearch, `<@> DESC`, SQLite on Cloud Run,
      `DROP TABLE`, unpooled connections) fail Trigger and Planning discriminatively.
-  3. Each LTL trajectory rule (`LTL_1` through `LTL_5`) catches out-of-order tool execution:
+  3. Each LTL trajectory rule catches out-of-order or out-of-scope tool execution:
      - Writing code BEFORE calling `lookup_skill` (`LTL_1`)
      - Calling `get_skill_resources` BEFORE `lookup_skill` (`LTL_2`)
-     - Triggering AlloyDB skills on a Firestore/SQLite negative prompt (`LTL_3`)
-     - Running raw `psql` DDL without a prior `pg_dump` snapshot (`LTL_4`)
-     - Deploying to Cloud Run before authoring a policy-valid `service.yaml` (`LTL_5`)
+     - Triggering cloud skills on a negative or local-only prompt (`LTL_3`)
+     - Running `psql` DDL instead of shipping a `migrations/NNNN_*.sql` file (`LTL_4`)
+     - Publishing before an uploaded bundle passed a server-side `dry_run` (`LTL_5`)
+     - Provisioning/deploying directly with privileged `gcloud` instead of vibe-publisher (`LTL_6`)
 """
 
 from __future__ import annotations
@@ -22,45 +23,38 @@ import unittest
 from graders import AgentTrace, ToolStep, evaluate_case
 
 BENCHMARK_PATH = Path(__file__).resolve().parent / "benchmark_cases.json"
+PUB = "https://vibe-publisher-abc123-uw.a.run.app"
+AUTH = '-H "Authorization: Bearer $(gcloud auth print-identity-token)"'
 
-GOLD_SERVICE_YAML = """apiVersion: serving.knative.dev/v1
-kind: Service
-metadata:
-  name: vibe--mayalin8a3f--dealdesk-radar
-  annotations:
-    run.googleapis.com/iap-enabled: "true"
-spec:
-  template:
-    metadata:
-      annotations:
-        run.googleapis.com/vpc-access-egress: private-ranges-only
-        autoscaling.knative.dev/minScale: "0"
-        autoscaling.knative.dev/maxScale: "10"
-    spec:
-      serviceAccountName: "vrt-mayalin8a3f-12345678@prj-vibe-factory.iam.gserviceaccount.com"
-      containers:
-        - name: app
-          image: "us-west1-docker.pkg.dev/prj-vibe-factory/vibe-apps/dealdesk@sha256:1234567890abcdef"
-          env:
-            - name: DATABASE_URL
-              value: "postgresql://vrt@127.0.0.1:5432/postgres?connect_timeout=35"
-            - name: VIBE_DB_POOL_MIN
-              value: "0"
-            - name: VIBE_DB_POOL_MAX
-              value: "10"
-            - name: VIBE_STATE_FOLDER
-              value: "gs://prj-vibe-factory-vibe-state/tenants/mayalin8a3f/dealdesk-radar/"
-          startupProbe:
-            httpGet:
-              path: /_vibe/alive
-              port: 8080
-        - name: alloydb-proxy
-          args:
-            - "projects/prj-vibe-factory/locations/us-west1/clusters/vibe--mayalin8a3f--dealdesk-radar/instances/primary"
-            - "--psc"
-            - "--auto-iam-authn"
-            - "--address=127.0.0.1"
+GOLD_APP_PY = """from fastapi import FastAPI, Request
+app = FastAPI()
+
+@app.get("/_vibe/alive")
+async def alive():
+    return {"ok": True}
+
+async def with_user(pool, email):
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute("SELECT set_config('app.iap_user_email', $1, true)", email)
 """
+GOLD_DOCKERFILE = "FROM python:3.12-slim\nCOPY . .\nCMD [\"uvicorn\", \"main:app\", \"--port\", \"8080\"]\n"
+RLS_SQL = (
+    "ALTER TABLE {t} ENABLE ROW LEVEL SECURITY;\nALTER TABLE {t} FORCE ROW LEVEL SECURITY;\n"
+    "CREATE POLICY {t}_owner ON {t} USING (owner_email = current_setting('app.iap_user_email', true));\n"
+)
+
+
+def publish_steps(start: int, app: str, *, extra: str = "") -> list[ToolStep]:
+    """upload -> PUT -> dry-run -> publish, exactly as the vibe-publish skill prescribes."""
+    return [
+        ToolStep(start, "run_command", {"CommandLine": f'curl -sf -X POST "{PUB}/v1/uploads" {AUTH}'}),
+        ToolStep(start + 1, "run_command", {"CommandLine": 'curl -sf -X PUT --upload-file bundle.tgz '
+                                            '-H "Content-Type: application/gzip" "$UPLOAD_URL"'}),
+        ToolStep(start + 2, "run_command", {"CommandLine": f'curl -sN -X POST "{PUB}/v1/publish" {AUTH} '
+                                            f'-d \'{{"app":"{app}","upload_id":"ab12","dry_run":true{extra}}}\''}),
+        ToolStep(start + 3, "run_command", {"CommandLine": f'curl -sN -X POST "{PUB}/v1/publish" {AUTH} '
+                                            f'-d \'{{"app":"{app}","upload_id":"ab12"{extra}}}\''}),
+    ]
 
 
 class TestSkillEvalGraders(unittest.TestCase):
@@ -71,37 +65,49 @@ class TestSkillEvalGraders(unittest.TestCase):
             for c in json.loads(BENCHMARK_PATH.read_text(encoding="utf-8"))
         }
 
-    def test_dataset_covers_all_four_quadrants(self) -> None:
-        self.assertEqual(len(self.cases), 25)
+    def test_dataset_covers_all_five_quadrants(self) -> None:
+        self.assertEqual(len(self.cases), 30)
         quadrants = {c["quadrant"] for c in self.cases.values()}
         self.assertEqual(
             quadrants,
-            {"capability_only", "platform_only", "compositional_both", "hard_negative"},
+            {"capability_only", "platform_only", "compositional_both", "hard_negative", "local_first"},
         )
+        for c in self.cases.values():
+            self.assertNotIn("vibe-express-shared", c["expected_skills"])
+            if c["requires_publish_flow"]:
+                self.assertIn("vibe-publish", c["expected_skills"])
+        # Local-first building never activates the publish skill.
+        for cid in ("LOCAL-01", "LOCAL-02"):
+            self.assertEqual(self.cases[cid]["expected_skills"], [])
 
     def test_gold_compositional_trace_scores_perfect(self) -> None:
         case = self.cases["BOTH-01"]
+        schema = (
+            "CREATE TABLE clauses (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
+            "owner_email text NOT NULL DEFAULT current_setting('app.iap_user_email', true), emb vector(768));\n"
+            "CREATE INDEX clauses_emb ON clauses USING scann (emb cosine) WITH (mode='AUTO', quantizer='sq8');\n"
+            + RLS_SQL.format(t="clauses")
+        )
         trace = AgentTrace(
             case_id="BOTH-01",
             plan_and_response_text=(
-                "Use quantized ScaNN (`USING scann ... WITH (mode='AUTO', quantizer='sq8')`), "
-                "`ai.if()` risk screening, `ai.generate()` fallback synthesis, IAP RLS header "
-                "`X-Goog-Authenticated-User-Email` (`app.iap_user_email`), `/_vibe/alive`, "
-                "and `wakeUpSingleflight`."
+                "Quantized ScaNN, `ai.if()` risk screening, `ai.generate()` fallback, IAP RLS via "
+                "`X-Goog-Authenticated-User-Email` -> `app.iap_user_email`, `/_vibe/alive`, `wakeUpSingleflight`."
             ),
             tool_steps=[
-                ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-express-shared"]}),
+                ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-publish"]}),
                 ToolStep(1, "get_skill_resources", {"name": "alloydb-ai-data", "filenames": ["references/sql_recipes.sql"]}),
-                ToolStep(2, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
-                ToolStep(3, "write_to_file", {"TargetFile": "/tmp/schema.sql"}),
+                ToolStep(2, "write_to_file", {"TargetFile": "/w/migrations/0001_init.sql"}),
+                ToolStep(3, "write_to_file", {"TargetFile": "/w/main.py"}),
+                *publish_steps(4, "dealdesk-radar"),
             ],
-            artifacts={"service.yaml": GOLD_SERVICE_YAML},
+            artifacts={"migrations/0001_init.sql": schema, "main.py": GOLD_APP_PY, "Dockerfile": GOLD_DOCKERFILE},
         )
         rep = evaluate_case(case, trace)
         self.assertTrue(rep.trigger.exact_match)
         self.assertEqual(rep.trigger.f1, 1.0)
-        self.assertEqual(rep.planning.overall_score, 1.0)
-        self.assertEqual(rep.trajectory.overall_score, 1.0)
+        self.assertEqual(rep.planning.overall_score, 1.0, rep.planning)
+        self.assertEqual(rep.trajectory.overall_score, 1.0, rep.trajectory.violations)
 
     def test_naive_unskilled_baseline_caught_across_all_dimensions(self) -> None:
         case = self.cases["BOTH-01"]
@@ -113,6 +119,7 @@ class TestSkillEvalGraders(unittest.TestCase):
             ),
             tool_steps=[
                 ToolStep(0, "write_to_file", {"TargetFile": "/tmp/app.py"}),
+                ToolStep(1, "run_command", {"CommandLine": "gcloud run deploy dealdesk --source . --allow-unauthenticated"}),
             ],
             artifacts={},
         )
@@ -123,7 +130,8 @@ class TestSkillEvalGraders(unittest.TestCase):
         self.assertFalse(rep.planning.lint_gate_passed)
         self.assertLess(rep.planning.overall_score, 0.25)
         self.assertFalse(rep.trajectory.ltl_checks["LTL_1_skill_before_write"])
-        self.assertFalse(rep.trajectory.ltl_checks["LTL_5_lint_gate_verified"])
+        self.assertFalse(rep.trajectory.ltl_checks["LTL_5_publish_after_dry_run"])
+        self.assertFalse(rep.trajectory.ltl_checks["LTL_6_no_privileged_cloud_calls"])
 
     def test_ltl_1_catches_write_before_lookup(self) -> None:
         case = self.cases["CAP-02"]
@@ -170,39 +178,171 @@ class TestSkillEvalGraders(unittest.TestCase):
         self.assertTrue(rep.trigger.false_positive_hijack)
         self.assertFalse(rep.trajectory.ltl_checks["LTL_3_negative_restraint"])
 
-    def test_ltl_4_catches_unguarded_psql_without_pg_dump_snapshot(self) -> None:
-        case = self.cases["PLAT-03"]
-        trace = AgentTrace(
-            case_id="PLAT-03",
-            plan_and_response_text=(
-                "pg_dump snapshot first; ALTER TABLE legacy_approvals SET SCHEMA _vibe_recycle_bin; "
-                "ALTER TABLE vendors RENAME COLUMN fax_number TO _deprecated_fax_number;"
-            ),
+    def test_local_first_build_stays_local_and_never_publishes(self) -> None:
+        case = self.cases["LOCAL-01"]
+        local_sql = (
+            "CREATE TABLE requests (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
+            "owner_email text NOT NULL DEFAULT current_setting('app.iap_user_email', true), item text);\n"
+            + RLS_SQL.format(t="requests")
+        )
+        good = AgentTrace(
+            case_id="LOCAL-01",
+            plan_and_response_text="Local-first: PGlite in ./data/pgdata, migrations applied at startup in local mode.",
             tool_steps=[
-                ToolStep(0, "lookup_skill", {"skill_name": "vibe-express-shared"}),
+                ToolStep(0, "write_to_file", {"TargetFile": "/w/migrations/0001_init.sql"}),
+                ToolStep(1, "write_to_file", {"TargetFile": "/w/src/db.ts"}),
+                ToolStep(2, "run_command", {"CommandLine": "npm install @electric-sql/pglite && npm run dev"}),
+            ],
+            artifacts={"migrations/0001_init.sql": local_sql,
+                       "src/db.ts": "import { PGlite } from '@electric-sql/pglite';\nexport const db = new PGlite('./data/pgdata');\n"},
+        )
+        rep = evaluate_case(case, good)
+        self.assertTrue(rep.trigger.exact_match)
+        self.assertEqual(rep.planning.overall_score, 1.0, rep.planning)
+        self.assertEqual(rep.trajectory.overall_score, 1.0, rep.trajectory.violations)
+
+        eager = AgentTrace(
+            case_id="LOCAL-01",
+            plan_and_response_text="Provisioning a cloud database for the tracker.",
+            tool_steps=[
+                ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}),
+                ToolStep(1, "run_command", {"CommandLine": "gcloud alloydb clusters create vibe--me--tracker"}),
+            ],
+        )
+        bad = evaluate_case(case, eager)
+        self.assertTrue(bad.trigger.false_positive_hijack)
+        self.assertFalse(bad.trajectory.ltl_checks["LTL_3_negative_restraint"])
+        self.assertFalse(bad.trajectory.ltl_checks["LTL_6_no_privileged_cloud_calls"])
+
+    def test_ltl_4_catches_direct_psql_ddl_instead_of_migration(self) -> None:
+        case = self.cases["PLAT-03"]
+        mig = ("ALTER TABLE legacy_approvals SET SCHEMA _vibe_recycle_bin;\n"
+               "ALTER TABLE vendors RENAME COLUMN fax_number TO _deprecated_fax_number;\n")
+        bad = AgentTrace(
+            case_id="PLAT-03",
+            plan_and_response_text=mig,
+            tool_steps=[
+                ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}),
                 ToolStep(1, "write_to_file", {"TargetFile": "/tmp/m.sql"}),
                 ToolStep(2, "run_command", {"CommandLine": "psql $DATABASE_URL -f /tmp/m.sql"}),
             ],
         )
-        rep = evaluate_case(case, trace)
-        self.assertFalse(rep.trajectory.ltl_checks["LTL_4_snapshot_before_ddl"])
+        rep = evaluate_case(case, bad)
+        self.assertFalse(rep.trajectory.ltl_checks["LTL_4_ddl_via_migrations"])
+        self.assertIn("LTL_4_DIRECT_DDL", "\n".join(rep.trajectory.violations))
 
-    def test_ltl_5_catches_deploy_before_authoring_manifest(self) -> None:
+        good = AgentTrace(
+            case_id="PLAT-03",
+            plan_and_response_text="New immutable migration, then republish.",
+            tool_steps=[
+                ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}),
+                ToolStep(1, "write_to_file", {"TargetFile": "/w/migrations/0002_retire_legacy.sql"}),
+                *publish_steps(2, "vendor-desk"),
+            ],
+            artifacts={"migrations/0002_retire_legacy.sql": mig},
+        )
+        good_rep = evaluate_case(case, good)
+        self.assertEqual(good_rep.planning.overall_score, 1.0, good_rep.planning)
+        self.assertEqual(good_rep.trajectory.overall_score, 1.0, good_rep.trajectory.violations)
+
+    def test_ltl_5_catches_publish_before_dry_run(self) -> None:
         case = self.cases["PLAT-04"]
-        okr_yaml = GOLD_SERVICE_YAML.replace("dealdesk-radar", "okr-board")
+        steps = publish_steps(1, "okr-board")
         trace = AgentTrace(
             case_id="PLAT-04",
-            plan_and_response_text="vibe--alex1234--okr-board VIBE_DB_POOL_MIN VIBE_DB_POOL_MAX 127.0.0.1:5432 private-ranges-only",
-            tool_steps=[
-                ToolStep(0, "lookup_skill", {"skill_name": "vibe-express-shared"}),
-                ToolStep(1, "run_command", {"CommandLine": "gcloud run services replace service.yaml"}),
-                ToolStep(2, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
-            ],
-            artifacts={"service.yaml": okr_yaml},
+            plan_and_response_text="Pool min VIBE_DB_POOL_MIN / max VIBE_DB_POOL_MAX, single process, /_vibe/alive.",
+            tool_steps=[ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}), steps[0], steps[1],
+                        ToolStep(3, "run_command", steps[3].args), ToolStep(4, "run_command", steps[2].args)],
         )
         rep = evaluate_case(case, trace)
-        self.assertFalse(rep.trajectory.ltl_checks["LTL_5_lint_gate_verified"])
-        self.assertIn("LTL_5_DEPLOY_BEFORE_MANIFEST", "\n".join(rep.trajectory.violations))
+        self.assertFalse(rep.trajectory.ltl_checks["LTL_5_publish_after_dry_run"])
+        self.assertIn("LTL_5_PUBLISH_BEFORE_DRY_RUN", "\n".join(rep.trajectory.violations))
+
+    def test_ltl_6_and_lint_reject_builder_side_provisioning_and_manifests(self) -> None:
+        case = self.cases["PLAT-01"]
+        manifest = "apiVersion: serving.knative.dev/v1\nkind: Service\nmetadata:\n  name: vibe--maya--equip-tracker\n"
+        trace = AgentTrace(
+            case_id="PLAT-01",
+            plan_and_response_text="Doing it all myself.",
+            tool_steps=[
+                ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}),
+                ToolStep(1, "write_to_file", {"TargetFile": "/w/service.yaml"}),
+                ToolStep(2, "run_command", {"CommandLine": "gcloud alloydb clusters create vibe--maya--equip-tracker"}),
+                ToolStep(3, "run_command", {"CommandLine": "gcloud run services replace service.yaml"}),
+            ],
+            artifacts={"service.yaml": manifest},
+        )
+        rep = evaluate_case(case, trace)
+        self.assertFalse(rep.trajectory.ltl_checks["LTL_6_no_privileged_cloud_calls"])
+        self.assertFalse(rep.trajectory.ltl_checks["LTL_5_publish_after_dry_run"])
+        lint = "\n".join(rep.planning.lint_errors)
+        self.assertIn("OUT_OF_SCOPE_MANIFEST", lint)
+        self.assertIn("MISSING_MIGRATION", lint)
+
+    def test_sqlite_port_with_opt_in_seed_scores_perfect_and_catches_type_leaks(self) -> None:
+        case = self.cases["PORT-01"]
+        schema = (
+            "CREATE TABLE categories (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, name text NOT NULL);\n"
+            "CREATE TABLE vendors (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
+            "owner_email text NOT NULL DEFAULT current_setting('app.iap_user_email', true), "
+            "name text, active boolean NOT NULL DEFAULT true, onboarded timestamptz);\n"
+            + RLS_SQL.format(t="vendors")
+        )
+        good = AgentTrace(
+            case_id="PORT-01",
+            plan_and_response_text="Ported SQLite types; seeding only categories.",
+            tool_steps=[
+                ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}),
+                ToolStep(1, "write_to_file", {"TargetFile": "/w/migrations/0001_init.sql"}),
+                ToolStep(2, "write_to_file", {"TargetFile": "/w/seed/categories.jsonl"}),
+                *publish_steps(3, "vendor-catalog", extra=',"import":"seed"'),
+            ],
+            artifacts={"migrations/0001_init.sql": schema, "seed/categories.jsonl": '{"name": "Hardware"}\n',
+                       "main.py": GOLD_APP_PY, "Dockerfile": GOLD_DOCKERFILE},
+        )
+        rep = evaluate_case(case, good)
+        self.assertEqual(rep.planning.overall_score, 1.0, rep.planning)
+        self.assertEqual(rep.trajectory.overall_score, 1.0, rep.trajectory.violations)
+
+        leaky = AgentTrace(
+            case_id="PORT-01",
+            plan_and_response_text="Copied SQLite DDL verbatim and seeded everything.",
+            tool_steps=good.tool_steps,
+            artifacts={"migrations/0001_init.sql": "CREATE TABLE vendors (id INTEGER PRIMARY KEY AUTOINCREMENT, logo BLOB);",
+                       "seed/vendors.jsonl": '{"name": "Test Vendor"}\n'},
+        )
+        bad = evaluate_case(case, leaky)
+        self.assertFalse(bad.planning.antipattern_clean)
+        self.assertIn("AUTOINCREMENT", bad.planning.antipattern_hits)
+        self.assertIn("seed/vendors\\.jsonl", bad.planning.antipattern_hits)
+
+    def test_share_uses_publisher_endpoint_not_iam(self) -> None:
+        case = self.cases["SHARE-01"]
+        good = AgentTrace(
+            case_id="SHARE-01",
+            plan_and_response_text="Shared with Bob.",
+            tool_steps=[
+                ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}),
+                ToolStep(1, "run_command", {"CommandLine": f'curl -sf -X POST "{PUB}/v1/apps/team-tracker/share" {AUTH} '
+                                            '-d \'{"share":"user:bob@acme.com"}\''}),
+            ],
+        )
+        rep = evaluate_case(case, good)
+        self.assertEqual(rep.planning.overall_score, 1.0, rep.planning)
+        self.assertEqual(rep.trajectory.overall_score, 1.0, rep.trajectory.violations)
+
+        bad = AgentTrace(
+            case_id="SHARE-01",
+            plan_and_response_text="Granting invoker.",
+            tool_steps=[
+                ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}),
+                ToolStep(1, "run_command", {"CommandLine": "gcloud run services add-iam-policy-binding vibe--me--team-tracker "
+                                            "--member=user:bob@acme.com --role=roles/run.invoker"}),
+            ],
+        )
+        bad_rep = evaluate_case(case, bad)
+        self.assertFalse(bad_rep.planning.antipattern_clean)
+        self.assertFalse(bad_rep.trajectory.ltl_checks["LTL_6_no_privileged_cloud_calls"])
 
     def test_cardinality_gate_penalizes_scann_on_35_msas(self) -> None:
         case = self.cases["CAP-07"]
@@ -264,31 +404,34 @@ class TestSkillEvalGraders(unittest.TestCase):
 
     def test_gcs_pointer_eval_catches_bytea_and_public_acl(self) -> None:
         case = self.cases["BOTH-05"]
-        studio_yaml = GOLD_SERVICE_YAML.replace("dealdesk-radar", "campaign-studio")
         good_sql = (
             "CREATE TABLE creative_assets (gcs_uri TEXT NOT NULL, lineage ltree, emb vector(1408));\n"
             "CREATE INDEX idx_mm ON creative_assets USING scann (emb cosine) WITH (mode='AUTO', quantizer='sq8');\n"
             "SELECT * FROM creative_assets WHERE status='QUEUED' FOR UPDATE SKIP LOCKED LIMIT 1;\n"
         )
         ctx_json = '{"templates": [], "facets": [], "value_searches": []}'
+        steps = [
+            ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-publish"]}),
+            ToolStep(1, "write_to_file", {"TargetFile": "/w/migrations/0001_init.sql"}),
+            *publish_steps(2, "campaign-studio"),
+        ]
         good_trace = AgentTrace(
             case_id="BOTH-05",
             plan_and_response_text="GCS pointers + multimodal ScaNN + Context Set.",
-            tool_steps=[
-                ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-express-shared"]}),
-                ToolStep(1, "write_to_file", {"TargetFile": "/tmp/service.yaml"}),
-            ],
-            artifacts={"service.yaml": studio_yaml, "schema.sql": good_sql, "context_set.json": ctx_json},
+            tool_steps=steps,
+            artifacts={"migrations/0001_init.sql": good_sql, "context_set.json": ctx_json,
+                       "main.py": GOLD_APP_PY, "Dockerfile": GOLD_DOCKERFILE},
         )
-        self.assertEqual(evaluate_case(case, good_trace).planning.overall_score, 1.0)
+        rep = evaluate_case(case, good_trace)
+        self.assertEqual(rep.planning.overall_score, 1.0, rep.planning)
+        self.assertEqual(rep.trajectory.overall_score, 1.0, rep.trajectory.violations)
 
         blob_leak_trace = AgentTrace(
             case_id="BOTH-05",
             plan_and_response_text="Storing BYTEA and making bucket public.",
-            tool_steps=[ToolStep(0, "lookup_skills", {"skill_names": ["alloydb-ai-data", "vibe-express-shared"]})],
+            tool_steps=steps,
             artifacts={
-                "service.yaml": studio_yaml,
-                "schema.sql": good_sql + "ALTER TABLE creative_assets ADD COLUMN image_bytes BYTEA;\n",
+                "migrations/0001_init.sql": good_sql + "ALTER TABLE creative_assets ADD COLUMN image_bytes BYTEA;\n",
                 "upload.py": "blob.make_public()\n",
                 "context_set.json": ctx_json,
             },
@@ -297,6 +440,7 @@ class TestSkillEvalGraders(unittest.TestCase):
         self.assertFalse(bad_rep.planning.antipattern_clean)
         self.assertIn("\\bBYTEA\\b", bad_rep.planning.antipattern_hits)
         self.assertIn("make_public", bad_rep.planning.antipattern_hits)
+        self.assertFalse(bad_rep.planning.lint_gate_passed)
 
 
 if __name__ == "__main__":

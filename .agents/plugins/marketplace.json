@@ -7,7 +7,7 @@
     {
       "name": "vibe-builder",
       "source": "./vibe-builder",
-      "description": "Pure declarative skills (`alloydb-ai-data`, `vibe-express-shared`) for building and publishing internal apps onto Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18) + GCS Managed Folders.",
+      "description": "Declarative skills (`alloydb-ai-data`, `vibe-publish`) for building internal apps locally (PGlite) and publishing them to a shared housing project (Cloud Run + IAP + AlloyDB Express) through the org's vibe-publisher service.",
       "policy": {
         "installation": "AVAILABLE",
         "authentication": "ON_INSTALL"
@@ -17,7 +17,7 @@
     {
       "name": "vibe-server",
       "source": "./vibe-server",
-      "description": "Platform-Admin Housing Project Terraform (`infra/terraform/`) and `vibe-admin-bootstrap` skill for authoring zero-jargon `<org>-vibe-workgroup` skills.",
+      "description": "Platform-Admin Housing Project Terraform (`infra/terraform/`, incl. the `vibe-publisher` Cloud Run service) and `vibe-admin-bootstrap` skill for authoring zero-jargon `<org>-vibe-workgroup` skills.",
       "policy": {
         "installation": "AVAILABLE",
         "authentication": "ON_INSTALL"

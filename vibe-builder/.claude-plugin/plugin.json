@@ -1,7 +1,7 @@
 {
   "name": "vibe-builder",
-  "version": "1.0.0",
-  "description": "Pure declarative end-user skills (`alloydb-ai-data`, `vibe-express-shared`) for building and publishing company-login-protected internal web apps onto Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18).",
+  "version": "1.1.0",
+  "description": "Declarative skills (`alloydb-ai-data`, `vibe-publish`) for building internal apps locally (PGlite) and publishing them to a shared housing project (Cloud Run + IAP + AlloyDB Express) through the org's vibe-publisher service.",
   "author": {
     "name": "edemir"
   }

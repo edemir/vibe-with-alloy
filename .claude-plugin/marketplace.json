@@ -11,12 +11,12 @@
     {
       "name": "vibe-builder",
       "source": "./vibe-builder",
-      "description": "Pure declarative skills (`alloydb-ai-data`, `vibe-express-shared`) for end-user app builders."
+      "description": "Pure declarative skills (`alloydb-ai-data`, `vibe-publish`) for end-user app builders: build locally, publish via vibe-publisher."
     },
     {
       "name": "vibe-server",
       "source": "./vibe-server",
-      "description": "Shared GCP Housing Project Terraform and `vibe-admin-bootstrap` skill for Platform Admins."
+      "description": "Shared GCP Housing Project Terraform (incl. vibe-publisher) and `vibe-admin-bootstrap` skill for Platform Admins."
     }
   ]
 }
