@@ -5,11 +5,11 @@ Proves 18 end-to-end security, non-interference, blast-shield, capacity, FinOps 
 RLS connection-pooling, AI prompt-injection isolation, plugin supply-chain, and publisher
 boundary theorems (identity, ownership, uploads, build sandbox, escalation, gate ordering,
 migration privilege, IAP-only sharing) directly coupled to the live repository artifacts:
-  - `vibe-server/infra/terraform/{main.tf,variables.tf}`
+  - `housing/terraform/{main.tf,variables.tf}`
   - `publisher/vibe_publisher/` (identity, naming, uploads, pipeline, lint, gcp adapter)
   - `publisher/vibe_publisher/assets/{service.tmpl.yaml,platform_bootstrap_v2.sql,publisher_roles.sql}`
   - `publisher/tests/fakes.py` (the REAL pipeline is executed against a recording fake)
-  - `vibe-builder/` & `vibe-server/` plugin manifests and file trees
+  - `vibe-builder/` plugin manifest and file tree; marketplace lists only end-user plugins
 
 3-Phase Verification Discipline per Theorem:
   1. NON-VACUITY (`SAT`): Proves the axioms are mutually consistent and admit honest
@@ -43,8 +43,8 @@ sys.path.insert(0, str(PUBLISHER_DIR))
 
 from vibe_lint import lint_service_manifest  # noqa: E402
 
-MAIN_TF_PATH = ROOT / "vibe-server" / "infra" / "terraform" / "main.tf"
-VARIABLES_TF_PATH = ROOT / "vibe-server" / "infra" / "terraform" / "variables.tf"
+MAIN_TF_PATH = ROOT / "housing" / "terraform" / "main.tf"
+VARIABLES_TF_PATH = ROOT / "housing" / "terraform" / "variables.tf"
 PUBLISHER_ASSETS_DIR = PUBLISHER_DIR / "vibe_publisher" / "assets"
 SERVICE_TMPL_PATH = PUBLISHER_ASSETS_DIR / "service.tmpl.yaml"
 BOOTSTRAP_SQL_PATH = PUBLISHER_ASSETS_DIR / "platform_bootstrap_v2.sql"
@@ -1364,24 +1364,34 @@ def verify_theorem_9_ai_sql_prompt_injection_isolation() -> TheoremReport:
 
 
 # ============================================================================
-# THEOREM 10 (NEW): Dual-Plugin Supply-Chain & Privilege-Boundary Isolation
+# THEOREM 10: Pure-Declarative End-User Plugin & Admin-Tooling Isolation
 # ============================================================================
 def verify_theorem_10_dual_plugin_supply_chain_boundary() -> TheoremReport:
     t0 = time.perf_counter()
     counterexamples: list[str] = []
 
+    # Every plugin an end user can install = every source listed in the marketplaces.
+    # Admin tooling (`housing/` Terraform + bootstrap.sh) must not be installable.
+    marketplaces = [ROOT / ".agents" / "plugins" / "marketplace.json", ROOT / ".claude-plugin" / "marketplace.json"]
+    plugin_dirs = sorted(
+        {
+            (ROOT / entry["source"]).resolve()
+            for m in marketplaces
+            for entry in json.loads(m.read_text(encoding="utf-8"))["plugins"]
+        }
+    )
     builder_dir = ROOT / "vibe-builder"
-    server_dir = ROOT / "vibe-server"
+    housing_dir = (ROOT / "housing").resolve()
 
     builder_exec_files = [
-        p for p in builder_dir.rglob("*") if p.is_file() and p.suffix in {".py", ".sh", ".js", ".ts", ".tf"}
+        p
+        for d in plugin_dirs
+        for p in d.rglob("*")
+        if p.is_file() and p.suffix in {".py", ".sh", ".js", ".ts", ".tf"}
     ]
-    server_exec_scripts = [
-        p for p in server_dir.rglob("*") if p.is_file() and p.suffix in {".py", ".sh", ".js", ".ts"}
-    ]
-    mcp_configs = list(builder_dir.rglob("*mcp_config*")) + list(server_dir.rglob("*mcp_config*"))
+    mcp_configs = [p for d in plugin_dirs for p in d.rglob("*mcp_config*")]
+    installable_housing = [d for d in plugin_dirs if d == housing_dir or housing_dir in d.parents or d in housing_dir.parents]
     b_manifest = json.loads((builder_dir / "plugin.json").read_text(encoding="utf-8"))
-    s_manifest = json.loads((server_dir / "plugin.json").read_text(encoding="utf-8"))
 
     def build_supply_chain_solver(
         end_user_has_scripts_or_mcp: bool,
@@ -1401,12 +1411,13 @@ def verify_theorem_10_dual_plugin_supply_chain_boundary() -> TheoremReport:
     # Phase 1: Non-vacuity on live split plugins
     live_clean = (
         len(builder_exec_files) == 0
-        and len(server_exec_scripts) == 0
+        and len(installable_housing) == 0
         and len(mcp_configs) == 0
         and b_manifest.get("name") == "vibe-builder"
-        and s_manifest.get("name") == "vibe-server"
+        and plugin_dirs == [builder_dir.resolve()]
+        and (housing_dir / "bootstrap.sh").is_file()
     )
-    s_nv, nv = build_supply_chain_solver(not live_clean, len(list(builder_dir.rglob("*.tf"))) > 0)
+    s_nv, nv = build_supply_chain_solver(not live_clean, len([p for p in builder_exec_files if p.suffix == ".tf"]) > 0)
     s_nv.add(z3.Not(nv["ambient_code_exec_on_install"]), z3.Not(nv["end_user_mutates_housing_vpc"]))
     non_vacuous_ok = live_clean and (s_nv.check() == z3.sat)
 
@@ -1420,10 +1431,10 @@ def verify_theorem_10_dual_plugin_supply_chain_boundary() -> TheoremReport:
             "and mixes platform-admin infrastructure mutation with app-builder workflows."
         )
 
-    # Phase 3: Prove `UNSAT` coupled to live `vibe-builder/` and `vibe-server/` file trees
+    # Phase 3: Prove `UNSAT` coupled to the live marketplace plugin trees and `housing/`
     s_v2, v2 = build_supply_chain_solver(
-        end_user_has_scripts_or_mcp=(len(builder_exec_files) > 0 or len(server_exec_scripts) > 0 or len(mcp_configs) > 0),
-        end_user_bundles_org_tf=(len(list(builder_dir.rglob("*.tf"))) > 0),
+        end_user_has_scripts_or_mcp=(len(builder_exec_files) > 0 or len(installable_housing) > 0 or len(mcp_configs) > 0),
+        end_user_bundles_org_tf=(len([p for p in builder_exec_files if p.suffix == ".tf"]) > 0 or len(installable_housing) > 0),
     )
     s_v2.add(z3.Or(v2["ambient_code_exec_on_install"], v2["end_user_mutates_housing_vpc"]))
     v2_unsat = live_clean and (s_v2.check() == z3.unsat)
@@ -1431,9 +1442,9 @@ def verify_theorem_10_dual_plugin_supply_chain_boundary() -> TheoremReport:
     elapsed = (time.perf_counter() - t0) * 1000
     return TheoremReport(
         theorem_id="T10",
-        title="Dual-Plugin Pure-Declarative Supply-Chain & Privilege-Boundary Isolation",
+        title="Pure-Declarative End-User Plugin & Admin-Tooling Isolation",
         theory="QF_FD + Live Plugin Tree Verification (`0` scripts, `0` MCPs, `0` builder `.tf`)",
-        artifact_link="vibe-builder/plugin.json + vibe-server/plugin.json",
+        artifact_link="marketplace.json plugins + housing/ (admin-only, not installable)",
         non_vacuous_ok=non_vacuous_ok,
         v1_counterexamples=counterexamples,
         v2_unsat_proven=v2_unsat,

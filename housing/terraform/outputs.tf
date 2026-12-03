@@ -33,20 +33,31 @@ output "publisher_url" {
   value       = try(google_cloud_run_v2_service.publisher[0].uri, "")
 }
 
-output "housing_config_json" {
-  description = "Machine-readable housing configuration bundled into `<org>-vibe-workgroup/references/vibe-housing.json`."
-  value = jsonencode({
-    project_id            = var.project_id
-    region                = var.region
-    state_bucket          = google_storage_bucket.vibe_state.name
-    vpc_network           = google_compute_network.vibe_vpc.name
-    vpc_subnet            = google_compute_subnetwork.cloudrun_egress.name
+output "region" {
+  value = var.region
+}
+
+output "publisher_repo" {
+  description = "Artifact Registry path that bootstrap.sh pushes the vibe-publisher image to."
+  value       = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.vibe_apps.repository_id}/vibe-publisher"
+}
+
+output "publisher_image" {
+  description = "Digest currently deployed (bootstrap.sh reuses it so a re-run never removes the publisher)."
+  value       = var.publisher_image
+}
+
+output "workgroup_skill_name" {
+  value = "${var.org_slug}-vibe-workgroup"
+}
+
+output "workgroup_skill_md" {
+  description = "SKILL.md for builders; bootstrap.sh writes it to ./<org_slug>-vibe-workgroup/SKILL.md."
+  value = templatefile("${path.module}/workgroup_skill.md.tftpl", {
+    org_slug              = var.org_slug
+    company_domain        = var.allowed_email_domains[0]
     publisher_url         = try(google_cloud_run_v2_service.publisher[0].uri, "")
-    allowed_email_domains = var.allowed_email_domains
-    team_share_principal  = var.team_share_principal
-    local_dev = {
-      default_store = "pglite"
-      uploads_dir   = "./data/uploads"
-    }
+    allowed_email_domains = join(", ", var.allowed_email_domains)
+    team_share            = var.team_share_principal == "" ? "disabled" : var.team_share_principal
   })
 }

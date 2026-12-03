@@ -5,18 +5,13 @@
   },
   "metadata": {
     "version": "1.0.0",
-    "description": "Split end-user (`vibe-builder`) and platform-admin (`vibe-server`) plugins for deploying stateful internal apps onto Cloud Run (--iap) + AlloyDB Express (PostgreSQL 18)."
+    "description": "End-user `vibe-builder` plugin for building internal apps locally and publishing them to a shared housing project (Cloud Run + IAP + AlloyDB Express) via the org's vibe-publisher. The housing project itself is plain Terraform + `housing/bootstrap.sh`."
   },
   "plugins": [
     {
       "name": "vibe-builder",
       "source": "./vibe-builder",
       "description": "Pure declarative skills (`alloydb-ai-data`, `vibe-publish`) for end-user app builders: build locally, publish via vibe-publisher."
-    },
-    {
-      "name": "vibe-server",
-      "source": "./vibe-server",
-      "description": "Shared GCP Housing Project Terraform (incl. vibe-publisher) and `vibe-admin-bootstrap` skill for Platform Admins."
     }
   ]
 }

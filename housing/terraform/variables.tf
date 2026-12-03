@@ -1,3 +1,13 @@
+variable "org_slug" {
+  description = "Short org name; the generated builder skill is called `<org_slug>-vibe-workgroup`."
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z][a-z0-9-]{1,20}[a-z0-9]$", var.org_slug))
+    error_message = "org_slug must be 3..22 lowercase letters, digits or dashes."
+  }
+}
+
 variable "project_id" {
   description = "Target GCP Housing Project ID that hosts shared Cloud Run services, AlloyDB Express clusters, and GCS state."
   type        = string

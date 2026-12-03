@@ -1,0 +1,12 @@
+# Copy to `terraform.tfvars`, fill in, then run `housing/bootstrap.sh` from the directory
+# where the builder skill should be written.
+
+org_slug   = "acme"
+project_id = "acme-vibe-housing-prod"
+region     = "us-west1"
+
+allowed_email_domains = ["acme.com"]
+builder_principals    = ["group:vibe-builders@acme.com"]
+team_share_principal  = "group:vibe-team@acme.com"
+
+# publisher_image is managed by bootstrap.sh (built from ../publisher, pinned by digest).

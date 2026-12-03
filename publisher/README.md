@@ -1,6 +1,6 @@
 # `vibe-publisher`: the Housing Project's Only Privileged Component
 
-A small FastAPI service, deployed by [`vibe-server/infra/terraform`](../vibe-server/infra/terraform/main.tf) as a **private** Cloud Run service. Builders' agents (the [`vibe-publish`](../vibe-builder/skills/vibe-publish/SKILL.md) skill) upload a source bundle and call it. Everything privileged happens here, in code that is unit-tested and coupled to the Z3 proofs. That covers AlloyDB Express provisioning, per-app identities, schema migrations, the policy gate, image builds, Cloud Run + IAP deployment, and sharing.
+A small FastAPI service, deployed by [`housing/terraform`](../housing/terraform/main.tf) (via [`housing/bootstrap.sh`](../housing/bootstrap.sh)) as a **private** Cloud Run service. Builders' agents (the [`vibe-publish`](../vibe-builder/skills/vibe-publish/SKILL.md) skill) upload a source bundle and call it. Everything privileged happens here, in code that is unit-tested and coupled to the Z3 proofs. That covers AlloyDB Express provisioning, per-app identities, schema migrations, the policy gate, image builds, Cloud Run + IAP deployment, and sharing.
 
 It replaces the old builder-side `gcp_playbook.md`. That playbook asked every builder's agent to run `gcloud alloydb|iam|run|builds` itself, which needed broad builder IAM and couldn't be enforced.
 

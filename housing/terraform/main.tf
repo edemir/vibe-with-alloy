@@ -1,5 +1,5 @@
 # ============================================================================
-# Housing Project Bootstrap (`infra/terraform/main.tf`)
+# Housing Project Bootstrap (`housing/terraform/main.tf`, applied by `housing/bootstrap.sh`)
 #
 # Provisions a shared GCP Vibe Housing Project:
 #   1. Pre-warmed AlloyDB & Cloud Run IAP Service Agents (`0s` propagation delay)

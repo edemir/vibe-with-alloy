@@ -13,16 +13,6 @@
         "authentication": "ON_INSTALL"
       },
       "category": "Databases"
-    },
-    {
-      "name": "vibe-server",
-      "source": "./vibe-server",
-      "description": "Platform-Admin Housing Project Terraform (`infra/terraform/`, incl. the `vibe-publisher` Cloud Run service) and `vibe-admin-bootstrap` skill for authoring zero-jargon `<org>-vibe-workgroup` skills.",
-      "policy": {
-        "installation": "AVAILABLE",
-        "authentication": "ON_INSTALL"
-      },
-      "category": "Cloud Infrastructure"
     }
   ]
 }

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Integration & Property Tests for `vibe_lint.py`, the 2-container Cloud Run
 manifest template, hardened Terraform/SQL artifacts, and the zero-script,
-zero-MCP `vibe-builder` + `vibe-server` plugin split.
+zero-MCP `vibe-builder` plugin, with admin setup as plain `housing/` Terraform + bootstrap.sh.
 """
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 import string
 import sys
@@ -210,31 +211,55 @@ spec:
             (root / "migrations" / "0002_pwn.sql").rename(root / "notes.sql")
             self.assertNotIn("MIGRATION_PRIVILEGE", "\n".join(lint_bundle(root)))
 
-    def test_split_plugins_contain_zero_scripts_zero_mcp_and_zero_pgbouncer(self) -> None:
+    def test_builder_plugin_is_declarative_and_housing_is_not_installable(self) -> None:
         builder_dir = ROOT / "vibe-builder"
-        server_dir = ROOT / "vibe-server"
-
-        for plugin_dir in (builder_dir, server_dir):
-            scripts = [p for p in plugin_dir.rglob("*") if p.is_file() and p.suffix in {".py", ".sh"}]
-            self.assertEqual(scripts, [], f"Expected 0 scripts in {plugin_dir}, found: {scripts}")
-            mcp_files = list(plugin_dir.rglob("*mcp_config*"))
-            self.assertEqual(mcp_files, [], f"Expected 0 MCP configs in {plugin_dir}, found: {mcp_files}")
-
-        builder_tf = list(builder_dir.rglob("*.tf"))
-        self.assertEqual(builder_tf, [])
+        scripts = [p for p in builder_dir.rglob("*") if p.is_file() and p.suffix in {".py", ".sh", ".tf"}]
+        self.assertEqual(scripts, [], f"Expected 0 scripts/.tf in vibe-builder, found: {scripts}")
+        self.assertEqual(list(builder_dir.rglob("*mcp_config*")), [])
 
         b_manifest = json.loads((builder_dir / "plugin.json").read_text(encoding="utf-8"))
-        s_manifest = json.loads((server_dir / "plugin.json").read_text(encoding="utf-8"))
         mkt_agents = json.loads((ROOT / ".agents" / "plugins" / "marketplace.json").read_text(encoding="utf-8"))
         mkt_claude = json.loads((ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
-
         self.assertEqual(b_manifest["name"], "vibe-builder")
-        self.assertEqual(s_manifest["name"], "vibe-server")
         self.assertEqual(b_manifest["extensions"]["antigravity"]["companionPlugins"], ["google-cloud-developer"])
-        self.assertEqual(s_manifest["extensions"]["antigravity"]["companionPlugins"], ["google-cloud-developer"])
-        self.assertEqual([p["name"] for p in mkt_agents["plugins"]], ["vibe-builder", "vibe-server"])
-        self.assertEqual([p["source"] for p in mkt_claude["plugins"]], ["./vibe-builder", "./vibe-server"])
+        self.assertEqual([p["source"] for p in mkt_agents["plugins"]], ["./vibe-builder"])
+        self.assertEqual([p["source"] for p in mkt_claude["plugins"]], ["./vibe-builder"])
 
+        # Admin tooling is plain Terraform + a script, never a plugin or skill.
+        self.assertTrue((ROOT / "housing" / "bootstrap.sh").is_file())
+        self.assertFalse((ROOT / "vibe-server").exists())
+        self.assertEqual(list((ROOT / "housing").rglob("SKILL.md")), [])
+
+    def test_generated_workgroup_skill_is_small_and_complete(self) -> None:
+        tpl = (ROOT / "housing" / "terraform" / "workgroup_skill.md.tftpl").read_text(encoding="utf-8")
+        outputs_tf = (ROOT / "housing" / "terraform" / "outputs.tf").read_text(encoding="utf-8")
+        placeholders = set(re.findall(r"\$\{([a-z_]+)\}", tpl))
+        self.assertNotIn("%{", tpl, "keep the template directive-free")
+        for name in placeholders:
+            self.assertRegex(outputs_tf, rf"\b{name}\s*=", f"templatefile() does not pass `{name}`")
+
+        values = {
+            "org_slug": "acme",
+            "company_domain": "acme.com",
+            "publisher_url": "https://vibe-publisher-abc-uw.a.run.app",
+            "allowed_email_domains": "acme.com",
+            "team_share": "group:vibe-team@acme.com",
+        }
+        self.assertEqual(placeholders, set(values))
+        rendered = re.sub(r"\$\{([a-z_]+)\}", lambda m: values[m.group(1)], tpl)
+
+        front = re.match(r"^---\nname: (.+)\ndescription: \"(.+)\"\n---\n", rendered)
+        self.assertIsNotNone(front)
+        self.assertEqual(front.group(1), "acme-vibe-workgroup")
+        self.assertLess(len(front.group(2)), 1024)
+        self.assertLess(len(rendered.splitlines()), 40, "the workgroup skill should stay tiny")
+        for needle in ("vibe-publish", "PGlite", values["publisher_url"], values["team_share"]):
+            self.assertIn(needle, rendered)
+        # The procedure lives in vibe-publish, which must read this config.
+        publish = (ROOT / "vibe-builder" / "skills" / "vibe-publish" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("-vibe-workgroup", publish)
+        self.assertIn("publisher_url", publish)
+        self.assertNotIn("vibe-admin-bootstrap", publish)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

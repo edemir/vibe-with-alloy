@@ -14,3 +14,6 @@ evals/live_runs/
 vibe-housing.json
 
 
+
+# bootstrap.sh output (contains org config)
+*-vibe-workgroup/

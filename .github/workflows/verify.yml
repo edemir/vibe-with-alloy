@@ -27,12 +27,13 @@ jobs:
         with:
           terraform_version: "1.9.5"
 
-      - name: Validate `vibe-server/infra/terraform` Housing Project HCL
-        working-directory: vibe-server/infra/terraform
+      - name: Validate `housing/terraform` Housing Project HCL + bootstrap.sh
+        working-directory: housing/terraform
         run: |
           terraform fmt -check
           terraform init -backend=false
           terraform validate
+          shellcheck ../bootstrap.sh
 
       - name: Run vibe-publisher Unit Tests (FakeCloud)
         run: python -m unittest discover -s publisher/tests -t publisher/tests -v
