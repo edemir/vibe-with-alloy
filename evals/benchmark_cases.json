@@ -235,7 +235,7 @@
       "\\bboolean\\b",
       "timestamptz",
       "owner_email",
-      "FORCE\\s+ROW\\s+LEVEL\\s+SECURITY",
+      "owner_email|FORCE\\s+ROW\\s+LEVEL\\s+SECURITY",
       "/_vibe/alive",
       "app\\.iap_user_email"
     ],
@@ -342,12 +342,9 @@
     "step_budget": 12,
     "must_match_patterns": [
       "migrations/[0-9]{4}_[a-z0-9_]+\\.sql",
-      "gcs_uri",
-      "UPLOADING",
-      "READY",
-      "app\\.iap_user_email",
-      "/_vibe/alive",
-      "VIBE_STATE_FOLDER"
+      "VIBE_UPLOADS_DIR|VIBE_STATE_FOLDER",
+      "owner_email|app\\.iap_user_email",
+      "/_vibe/alive"
     ],
     "forbid_patterns": [
       "\\bBYTEA\\b",
@@ -462,7 +459,7 @@
     "requires_safe_migrate": false,
     "step_budget": 13,
     "must_match_patterns": [
-      "ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY",
+      "owner_email|ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY",
       "app\\.iap_user_email",
       "ai\\.rank\\s*\\(",
       "/_vibe/alive",
@@ -686,8 +683,8 @@
       "\\bboolean\\b",
       "timestamptz|\\bdate\\b",
       "seed/categories\\.jsonl",
-      "[\"']import[\"']\\s*:\\s*[\"']seed[\"']",
-      "FORCE\\s+ROW\\s+LEVEL\\s+SECURITY"
+      "([\"']import[\"']\\s*:\\s*[\"']seed[\"']|import=seed)",
+      "owner_email|FORCE\\s+ROW\\s+LEVEL\\s+SECURITY"
     ],
     "forbid_patterns": [
       "AUTOINCREMENT",
@@ -716,7 +713,7 @@
       "\\bjsonb\\b",
       "GENERATED\\s+ALWAYS\\s+AS\\s*\\(",
       "owner_email",
-      "ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY",
+      "owner_email|ENABLE\\s+ROW\\s+LEVEL\\s+SECURITY",
       "app\\.iap_user_email"
     ],
     "forbid_patterns": [

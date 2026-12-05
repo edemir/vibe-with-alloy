@@ -8,5 +8,6 @@ region     = "us-west1"
 allowed_email_domains = ["acme.com"]
 builder_principals    = ["group:vibe-builders@acme.com"]
 team_share_principal  = "group:vibe-team@acme.com"
+admin_contact         = "#platform-help"
 
 # publisher_image is managed by bootstrap.sh (built from ../publisher, pinned by digest).

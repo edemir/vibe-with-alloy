@@ -34,9 +34,7 @@ def render_manifest(names: AppNames, settings: Settings, image_digest: str, publ
         RUNTIME_SA_EMAIL=names.runtime_sa_email,
         APP_IMAGE_DIGEST=image_digest,
         DB_RUNTIME_ROLE_URLENC=names.db_runtime_role.replace("@", "%40"),
-    )
-    manifest = manifest.replace(
-        "gcr.io/alloydb-connectors/alloydb-auth-proxy:latest", settings.proxy_image
+        PROXY_IMAGE=settings.proxy_image,
     )
     errors = lint_service_manifest(manifest)
     if errors:

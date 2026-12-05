@@ -59,5 +59,7 @@ output "workgroup_skill_md" {
     publisher_url         = try(google_cloud_run_v2_service.publisher[0].uri, "")
     allowed_email_domains = join(", ", var.allowed_email_domains)
     team_share            = var.team_share_principal == "" ? "disabled" : var.team_share_principal
+    builders_group        = length(var.builder_principals) == 0 ? "builder_principals" : join(", ", var.builder_principals)
+    admin_contact         = var.admin_contact == "" ? "your platform admin" : var.admin_contact
   })
 }

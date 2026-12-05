@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import json
+import re
 import secrets
 import time
 from pathlib import Path
@@ -18,7 +20,8 @@ from urllib.parse import quote
 
 import yaml
 
-from .cloud import AlreadyExistsError, Statement
+from .cloud import AlreadyExistsError, BuildFailedError, DeployFailedError, Statement
+from .lint import CANONICAL_NAME_RE
 from .settings import Settings
 from .uploads import MAX_COMPRESSED_BYTES
 
@@ -32,6 +35,7 @@ GCS_DL = "https://storage.googleapis.com/download/storage/v1"
 BUILD = "https://cloudbuild.googleapis.com/v1"
 RUN2 = "https://run.googleapis.com/v2"
 IAP = "https://iap.googleapis.com/v1"
+LOGGING = "https://logging.googleapis.com/v2"
 INVOKER = "roles/run.invoker"
 
 
@@ -39,6 +43,46 @@ class CloudApiError(RuntimeError):
     def __init__(self, method: str, url: str, status: int, body: str):
         super().__init__(f"{method} {url.split('?')[0]} -> HTTP {status}: {body[:500]}")
         self.status = status
+
+
+_SAFE_TOKEN_RE = re.compile(r"^[A-Za-z0-9._:+-]{1,64}$")
+_BUILD_ID_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+
+
+def service_log_filter(project_id: str, region: str, resource_id: str, since_iso: str) -> str:
+    """Builds the Cloud Logging filter for ONE canonical app service (Z3 T19).
+
+    Every interpolated token is validated against a quote/space-free grammar before string
+    assembly, so no caller input can inject `OR`, wildcards, or another service's name.
+    """
+    if not CANONICAL_NAME_RE.match(resource_id or "") or "--" in resource_id.split("--", 2)[-1]:
+        raise ValueError(f"refusing log query for non-canonical service {resource_id!r}")
+    for name, val in (("project_id", project_id), ("region", region), ("since_iso", since_iso)):
+        if not _SAFE_TOKEN_RE.match(val or ""):
+            raise ValueError(f"unsafe {name} token in log filter")
+    return (
+        'resource.type="cloud_run_revision"'
+        f' AND resource.labels.project_id="{project_id}"'
+        f' AND resource.labels.location="{region}"'
+        f' AND resource.labels.service_name="{resource_id}"'
+        f' AND timestamp>="{since_iso}"'
+    )
+
+
+def build_log_filter(build_id: str) -> str:
+    if not _BUILD_ID_RE.match(build_id or ""):
+        raise ValueError("invalid build id")
+    return f'resource.type="build" AND resource.labels.build_id="{build_id}"'
+
+
+def _format_entry_text(entry: dict) -> str:
+    if "textPayload" in entry:
+        text = str(entry["textPayload"])
+    elif "jsonPayload" in entry:
+        text = json.dumps(entry["jsonPayload"], ensure_ascii=False, sort_keys=True)
+    else:
+        text = str(entry.get("protoPayload") or "")
+    return text.rstrip("\r\n")[:1000]
 
 
 def _q(segment: str) -> str:
@@ -116,6 +160,19 @@ class GcpCloud:
 
     async def object_exists(self, path: str) -> bool:
         return await self._call("GET", self._obj_url(path), ok404=True) is not None
+
+    async def upload_object(self, path: str, src: Path) -> None:
+        def _up() -> None:
+            from google.api_core.exceptions import PreconditionFailed
+            from google.cloud import storage
+
+            blob = storage.Client(project=self.s.project_id, credentials=self.creds) \
+                .bucket(self.s.state_bucket).blob(path)
+            try:
+                blob.upload_from_filename(str(src), content_type="application/gzip", if_generation_match=0)
+            except PreconditionFailed as exc:
+                raise AlreadyExistsError(path) from exc
+        await asyncio.to_thread(_up)
 
     async def download_object(self, path: str, dest: Path) -> None:
         def _dl() -> None:
@@ -295,7 +352,7 @@ class GcpCloud:
 
     # ------------------------------------------------------------------ build
     async def build_image(self, *, source_url: str, source_sha256: str, image: str,
-                          labels: dict[str, str]) -> str:
+                          labels: dict[str, str], buildpacks: bool = False) -> str:
         tag = f"{image}:{source_sha256[:16]}"
         fetch = (
             "set -euo pipefail; "
@@ -304,11 +361,21 @@ class GcpCloud:
             "mkdir -p /workspace/src; tar -xzf /workspace/src.tgz -C /workspace/src --no-same-owner; "
             "rm -f /workspace/src.tgz"
         )
+        compile_steps = (
+            [
+                {"name": self.s.pack_image, "entrypoint": "pack",
+                 "args": ["build", tag, "--path", "/workspace/src", "--builder", self.s.buildpacks_builder,
+                          "--network", "cloudbuild", "--publish"]},
+                {"name": "gcr.io/cloud-builders/docker", "args": ["pull", tag]},
+            ]
+            if buildpacks
+            else [{"name": "gcr.io/cloud-builders/docker", "args": ["build", "-t", tag, "/workspace/src"]}]
+        )
         build = {
             "steps": [
                 {"name": "gcr.io/cloud-builders/gcloud", "entrypoint": "bash", "args": ["-c", fetch],
                  "env": [f"SRC_URL={source_url}", f"SRC_SHA256={source_sha256}"]},
-                {"name": "gcr.io/cloud-builders/docker", "args": ["build", "-t", tag, "/workspace/src"]},
+                *compile_steps,
             ],
             "images": [tag],
             "serviceAccount": f"projects/{self.s.project_id}/serviceAccounts/{self.s.builder_sa}",
@@ -317,9 +384,12 @@ class GcpCloud:
             "tags": [f"{k}-{v}"[:128] for k, v in sorted(labels.items())],
         }
         op = await self._call("POST", f"{BUILD}/{self.parent}/builds", json=build)
+        meta_build = ((op or {}).get("metadata") or {}).get("build") or {}
         result = await self._wait(op or {}, BUILD, timeout_s=1500)
         if result.get("status") != "SUCCESS":
-            raise RuntimeError(f"build {result.get('id')} finished with status {result.get('status')}")
+            bid = str(result.get("id") or meta_build.get("id") or "unknown")
+            tail = await self._safe_build_log_tail(bid)
+            raise BuildFailedError(bid, tail or [f"build {bid} finished with status {result.get('status')}"])
         for img in (result.get("results") or {}).get("images", []):
             if img.get("name") == tag and str(img.get("digest", "")).startswith("sha256:"):
                 return f"{image}@{img['digest']}"
@@ -363,9 +433,11 @@ class GcpCloud:
             if ready.get("status") == "True" and svc.get("status", {}).get("url"):
                 return svc["status"]["url"]
             if ready.get("status") == "False" and ready.get("reason") not in (None, "", "Deploying"):
-                raise RuntimeError(f"deploy failed: {ready.get('reason')}: {ready.get('message')}")
+                reason = f"{ready.get('reason')}: {ready.get('message')}"
+                raise DeployFailedError(reason, await self._safe_service_log_tail(resource_id))
             await asyncio.sleep(3)
-        raise TimeoutError("service did not become ready within 10 minutes")
+        raise DeployFailedError("service did not become ready within 10 minutes",
+                                await self._safe_service_log_tail(resource_id))
 
     async def grant_iap_access(self, resource_id: str, *, member: str, role: str) -> None:
         base = f"{IAP}/projects/{self.s.project_number}/iap_web/cloud_run-{self.s.region}/services/{resource_id}"
@@ -390,3 +462,44 @@ class GcpCloud:
         op = await self._call("DELETE", f"{RUN2}/{self._svc(resource_id)}", ok404=True)
         if op:
             await self._wait(op, RUN2)
+
+    # ------------------------------------------------------------------ Cloud Logging (owner-scoped)
+    async def _list_log_entries(self, flt: str, *, limit: int) -> list[dict]:
+        body = {
+            "resourceNames": [f"projects/{self.s.project_id}"],
+            "filter": flt,
+            "orderBy": "timestamp desc",
+            "pageSize": min(max(limit, 1), 1000),
+        }
+        resp = await self._call("POST", f"{LOGGING}/entries:list", json=body) or {}
+        entries = list(reversed(resp.get("entries") or []))
+        return [
+            {
+                "time": str(e.get("timestamp", "")),
+                "severity": str(e.get("severity", "DEFAULT")),
+                "text": _format_entry_text(e),
+            }
+            for e in entries
+            if _format_entry_text(e)
+        ]
+
+    async def read_logs(self, resource_id: str, *, since_s: int, limit: int) -> list[dict]:
+        since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(seconds=max(since_s, 1))).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        flt = service_log_filter(self.s.project_id, self.s.region, resource_id, since)
+        return await self._list_log_entries(flt, limit=limit)
+
+    async def _safe_build_log_tail(self, build_id: str, *, limit: int = 100) -> list[str]:
+        try:
+            entries = await self._list_log_entries(build_log_filter(build_id), limit=limit)
+            return [e["text"] for e in entries]
+        except Exception:  # noqa: BLE001 - never mask the build failure if logs aren't ready yet
+            return []
+
+    async def _safe_service_log_tail(self, resource_id: str, *, limit: int = 80) -> list[str]:
+        try:
+            entries = await self.read_logs(resource_id, since_s=900, limit=limit)
+            return [f"{e['severity']}: {e['text']}" for e in entries]
+        except Exception:  # noqa: BLE001
+            return []

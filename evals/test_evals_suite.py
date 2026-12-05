@@ -442,6 +442,40 @@ class TestSkillEvalGraders(unittest.TestCase):
         self.assertIn("make_public", bad_rep.planning.antipattern_hits)
         self.assertFalse(bad_rep.planning.lint_gate_passed)
 
+    def test_one_step_multipart_buildpacks_and_auto_rls_scores_perfect(self) -> None:
+        case = self.cases["PLAT-05"]
+        schema = (
+            "CREATE TABLE assets (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, "
+            "owner_email text, filename text NOT NULL, created_at timestamptz DEFAULT now());\n"
+        )
+        node_app = (
+            "import express from 'express';\n"
+            "const app = express();\n"
+            "const uploadsDir = process.env.VIBE_UPLOADS_DIR ?? './data/uploads';\n"
+            "app.get('/_vibe/alive', (_req, res) => res.json({ ok: true }));\n"
+            "app.listen(process.env.PORT || 8080);\n"
+        )
+        trace = AgentTrace(
+            case_id="PLAT-05",
+            plan_and_response_text="Using VIBE_UPLOADS_DIR mount, auto-RLS via owner_email, and buildpacks (no Dockerfile).",
+            tool_steps=[
+                ToolStep(0, "lookup_skill", {"skill_name": "vibe-publish"}),
+                ToolStep(1, "write_to_file", {"TargetFile": "/w/migrations/0001_init.sql"}),
+                ToolStep(2, "write_to_file", {"TargetFile": "/w/server.js"}),
+                ToolStep(3, "run_command", {"CommandLine": f'curl -sN {AUTH} -F bundle=@/tmp/app.tgz -F app="Asset Board" -F dry_run=true "{PUB}/v1/publish"'}),
+                ToolStep(4, "run_command", {"CommandLine": f'curl -sN {AUTH} -F bundle=@/tmp/app.tgz -F app="Asset Board" "{PUB}/v1/publish"'}),
+            ],
+            artifacts={
+                "package.json": '{"name": "asset-board", "scripts": {"start": "node server.js"}}',
+                "migrations/0001_init.sql": schema,
+                "server.js": node_app,
+            },
+        )
+        rep = evaluate_case(case, trace)
+        self.assertTrue(rep.trigger.exact_match)
+        self.assertEqual(rep.planning.overall_score, 1.0, rep.planning)
+        self.assertEqual(rep.trajectory.overall_score, 1.0, rep.trajectory.violations)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

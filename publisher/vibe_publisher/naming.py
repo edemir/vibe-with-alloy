@@ -46,6 +46,20 @@ def validate_app_slug(app_slug: str) -> str:
     return app_slug
 
 
+def normalize_app_name(raw: str) -> str:
+    """Turns a friendly name ("Team Tracker!") into a slug candidate ("team-tracker").
+
+    Only a convenience for non-technical callers: the result still goes through
+    `validate_app_slug`, and ownership never depends on the name (128-bit label, Z3 T12).
+    """
+    if not isinstance(raw, str):
+        raise NamingError("app name must be a string")
+    slug = re.sub(r"[^a-z0-9]+", "-", raw.strip().lower()).strip("-")
+    if slug and not slug[0].isalpha():
+        slug = f"app-{slug}"
+    return slug[:24].rstrip("-")
+
+
 def owner_slug(email: str) -> str:
     email = validate_email(email)
     local = re.sub(r"[^a-z0-9]", "", email.split("@", 1)[0])

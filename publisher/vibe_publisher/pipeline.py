@@ -25,7 +25,7 @@ import tempfile
 from typing import Any, AsyncIterator, Callable
 
 from . import lint, naming, uploads
-from .cloud import AlreadyExistsError, Cloud, Statement
+from .cloud import AlreadyExistsError, BuildFailedError, Cloud, DeployFailedError, Statement
 from .identity import Caller
 from .render import ASSETS, ManifestPolicyError, render_manifest
 from .settings import Settings
@@ -54,6 +54,7 @@ ACCESS_ROLES: tuple[str, ...] = ("roles/iap.httpsResourceAccessor",)
 RUNTIME_PROJECT_ROLES: tuple[str, ...] = (
     "roles/alloydb.client",
     "roles/alloydb.databaseUser",
+    "roles/aiplatform.user",
     "roles/serviceusage.serviceUsageConsumer",
 )
 STATE_FOLDER_ROLE = "roles/storage.objectUser"
@@ -62,6 +63,12 @@ SEED_BATCH_ROWS = 500
 STALE_AFTER_DAYS = 90
 COLUMN_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 MIGRATION_TIMEOUT = "10min"
+LOG_MAX_SINCE_MIN = 24 * 60
+LOG_MAX_LINES = 1000
+BUILDPACKS_HINT = (
+    "No Dockerfile, so the app was built with Google Cloud buildpacks: Node needs a `start` script "
+    "in package.json, Python needs `main.py`/`app.py` or a Procfile, and the server must listen on $PORT."
+)
 
 
 class PublishError(Exception):
@@ -166,13 +173,7 @@ class Publisher:
                 raise PolicyError('import must be "none" or "seed"')
             if req.share is not None:
                 resolve_share(req.share, self.settings)
-            try:
-                names = naming.derive(
-                    caller.email, req.app, project_id=self.settings.project_id,
-                    region=self.settings.region, state_bucket=self.settings.state_bucket,
-                )
-            except naming.NamingError as exc:
-                raise PolicyError(str(exc)) from exc
+            names = self._names(caller, req.app)
 
             with tempfile.TemporaryDirectory(prefix="vibe-publish-") as tmp:
                 ctx = _Ctx(caller=caller, req=req, names=names, workdir=Path(tmp))
@@ -226,7 +227,16 @@ class Publisher:
         errors = lint.lint_bundle(ctx.bundle.root)
         if errors:
             raise PolicyError("bundle failed the vibe policy gate", errors)
-        return {}
+        tables = lint.classify_tables(ctx.bundle.migrations)
+        shared = sorted(t for t, kind in tables.items() if kind == "shared")
+        if shared:
+            ctx.notes.append(
+                "shared tables (every signed-in user of the app can read and change all rows): "
+                + ", ".join(shared) + ". Add an `owner_email text` column to make a table private per user."
+            )
+        if not ctx.bundle.has_dockerfile:
+            ctx.notes.append("no Dockerfile: the image will be built with Google Cloud buildpacks")
+        return {"tables": tables, "build": "dockerfile" if ctx.bundle.has_dockerfile else "buildpacks"}
 
     # Step 4: ownership gate (first mutation) ------------------------------------
     async def _step_claim_ownership(self, ctx: _Ctx) -> dict:
@@ -302,8 +312,10 @@ class Publisher:
                 continue
             pending.append((filename, sql, digest))
         if changed:
+            nxt = f"{len(applied) + 1:04d}_<change>.sql"
             raise PolicyError(
-                "already-applied migrations were edited; add a new migration file instead", changed
+                "these migrations are already live and can't be edited; restore them and put the "
+                f"change in a new file such as migrations/{nxt}", changed
             )
         missing = sorted(set(applied) - {f for f, _ in ctx.bundle.migrations})
         if missing:
@@ -313,12 +325,16 @@ class Publisher:
 
         role = naming.quote_ident(n.db_runtime_role)
         await self.cloud.platform_transaction(n.resource_id, [(f"GRANT vibe_app_owner TO {role}", ())])
+        owner_sql = (ASSETS / "owner_policies.sql").read_text(encoding="utf-8")
         try:
             for filename, sql, digest in pending:
+                # Owner convention runs atomically in the same transaction as each migration so a
+                # table with `owner_email` never commits without FORCE ROW LEVEL SECURITY.
                 await self._tenant_sql(ctx, f"migration {filename}", [
                     ("SET LOCAL ROLE vibe_app_owner", ()),
                     (f"SET LOCAL statement_timeout = '{MIGRATION_TIMEOUT}'", ()),
                     (sql, ()),
+                    (owner_sql, ()),
                 ])
                 await self.cloud.platform_transaction(
                     n.resource_id,
@@ -396,12 +412,20 @@ class Publisher:
     async def _step_build_image(self, ctx: _Ctx) -> dict:
         n = ctx.names
         source_url = await self.cloud.signed_url(ctx.staging_object, method="GET", ttl_s=3600)
-        ctx.image_digest = await self.cloud.build_image(
-            source_url=source_url,
-            source_sha256=ctx.archive_sha256,
-            image=n.image,
-            labels={"vibe_owner_id": n.owner_label, "vibe_app": n.app_slug},
-        )
+        assert ctx.bundle is not None
+        buildpacks = not ctx.bundle.has_dockerfile
+        try:
+            ctx.image_digest = await self.cloud.build_image(
+                source_url=source_url,
+                source_sha256=ctx.archive_sha256,
+                image=n.image,
+                labels={"vibe_owner_id": n.owner_label, "vibe_app": n.app_slug},
+                buildpacks=buildpacks,
+            )
+        except BuildFailedError as exc:
+            hint = [BUILDPACKS_HINT] if buildpacks else []
+            raise PolicyError("your app failed to build; the end of the build log is in details",
+                              hint + exc.log_tail) from exc
         if not ctx.image_digest.startswith(f"{n.image}@sha256:"):
             raise PublishError("build did not return a digest-pinned image for this app")
         return {"image": ctx.image_digest}
@@ -415,7 +439,14 @@ class Publisher:
         service = await self.cloud.get_service(n.resource_id)  # TOCTOU re-check right before deploy
         if service is not None:
             assert_owner(service.get("labels"), ctx.caller)
-        ctx.url = await self.cloud.deploy_service(n.resource_id, ctx.manifest, exists=service is not None)
+        try:
+            ctx.url = await self.cloud.deploy_service(n.resource_id, ctx.manifest, exists=service is not None)
+        except DeployFailedError as exc:
+            raise PolicyError(
+                "your app was built but did not start (it must listen on $PORT and answer "
+                "GET /_vibe/alive); the end of its log is in details",
+                [exc.reason] + exc.log_tail,
+            ) from exc
         return {"url": ctx.url}
 
     async def _step_grant_access(self, ctx: _Ctx) -> dict:
@@ -431,7 +462,8 @@ class Publisher:
     # ------------------------------------------------------------------ app admin
     def _names(self, caller: Caller, app: str) -> naming.AppNames:
         try:
-            return naming.derive(caller.email, app, project_id=self.settings.project_id,
+            return naming.derive(caller.email, naming.normalize_app_name(app),
+                                 project_id=self.settings.project_id,
                                  region=self.settings.region, state_bucket=self.settings.state_bucket)
         except naming.NamingError as exc:
             raise PolicyError(str(exc)) from exc
@@ -474,3 +506,29 @@ class Publisher:
         await self.cloud.delete_service(names.resource_id)
         return {"app": names.app_slug, "unpublished": True,
                 "note": "the database and state folder are kept; publish again to restore the app"}
+
+    async def stage_upload(self, caller: Caller, src: Path) -> str:
+        """Direct (multipart) upload: the publisher itself writes the caller's staging object."""
+        if src.stat().st_size > uploads.MAX_DIRECT_BYTES:
+            raise PublishError("bundle is larger than 30 MB; use POST /v1/uploads for big bundles")
+        upload_id = uploads.new_upload_id()
+        await self.cloud.upload_object(uploads.staging_object(caller.owner_label, upload_id), src)
+        return upload_id
+
+    async def app_info(self, caller: Caller, app: str) -> dict[str, Any]:
+        names, service = await self._owned_service(caller, app)
+        rows = await self.cloud.platform_transaction(
+            names.resource_id,
+            [("SELECT filename, sha256 FROM _vibe_publish.schema_migrations ORDER BY filename", ())],
+        )
+        labels = service.get("labels") or {}
+        return {"app": names.app_slug, "url": service.get("url"), "published": labels.get("vibe_published"),
+                "migrations": [{"filename": r["filename"], "sha256": r["sha256"]} for r in (rows[0] if rows else [])]}
+
+    async def logs(self, caller: Caller, app: str, *, since_minutes: int = 15, limit: int = 200) -> dict[str, Any]:
+        """Recent log lines of ONE owned app. Ownership is checked before the read (Z3 T19)."""
+        if not (1 <= since_minutes <= LOG_MAX_SINCE_MIN and 1 <= limit <= LOG_MAX_LINES):
+            raise PolicyError(f"since_minutes must be 1..{LOG_MAX_SINCE_MIN} and limit 1..{LOG_MAX_LINES}")
+        names, _ = await self._owned_service(caller, app)
+        lines = await self.cloud.read_logs(names.resource_id, since_s=since_minutes * 60, limit=limit)
+        return {"app": names.app_slug, "since_minutes": since_minutes, "lines": lines}

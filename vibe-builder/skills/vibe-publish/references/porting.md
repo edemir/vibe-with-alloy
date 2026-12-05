@@ -7,10 +7,10 @@ Port the *schema* to `migrations/0001_init.sql`. Move *data* only when the user 
 | Local state | Team destination | Notes |
 |---|---|---|
 | PGlite | Same SQL, unchanged | Already PostgreSQL. Export DDL with `pg_dump --schema-only` semantics, or copy your `CREATE TABLE`s. |
-| SQLite tables | PostgreSQL tables | Use the type map below, then add `owner_email` + RLS. |
+| SQLite tables | PostgreSQL tables | Use the type map below and add an `owner_email text` column (auto-RLS). |
 | JSONL / JSON files of records | One table per file: `id`, `owner_email`, `doc jsonb`, plus generated columns for fields you filter or sort on | Keep the document shape. Promote hot fields later via a new migration. |
 | Settings / config JSON | `app_settings(key text primary key, value jsonb)` | Per-user? Add `owner_email` to the key. |
-| `./uploads`, `./data/uploads`, generated images/PDFs | Private files under `$VIBE_STATE_FOLDER/assets/` + a row with `gcs_uri text` | Never store bytes in the DB (`BYTEA`/base64 are rejected). Upload after publish through the app itself. |
+| `./uploads`, `./data/uploads`, generated images/PDFs | Files in `$VIBE_UPLOADS_DIR` (`/data/uploads` mounted automatically) or `$VIBE_STATE_FOLDER/assets/` + a table row | Never store bytes in the DB (`BYTEA`/base64 are rejected), and never put SQLite/PGlite on `VIBE_UPLOADS_DIR`. |
 | Browser `localStorage` / `IndexedDB` | Server tables behind an API | Data on each person's browser can't be shared. Move it server-side and keep a local cache only if needed. |
 | In-memory arrays / mock data | Table + optional `seed/` | Prefer schema-only. Seed only reference data (categories, statuses). |
 
@@ -30,10 +30,12 @@ Port the *schema* to `migrations/0001_init.sql`. Move *data* only when the user 
 | `?` placeholders | `$1, $2, ...` (or your driver's style) |
 | `LIKE` (case-insensitive in SQLite) | `ILIKE` |
 
-## The ownership pattern (every table holding per-user data)
+## The ownership convention (auto-RLS on `owner_email`)
+
+Add an `owner_email text` column to any per-user table. Immediately after running a migration, `vibe-publisher` automatically sets `DEFAULT current_setting('app.iap_user_email', true)`, creates `(owner_email)` index, adds an owner-only policy, and enables `FORCE ROW LEVEL SECURITY`:
 
 ```sql
--- migrations/0001_init.sql
+-- migrations/0001_init.sql — vibe-publisher wires up RLS + index automatically!
 CREATE TABLE public.tasks (
     id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     owner_email text NOT NULL DEFAULT current_setting('app.iap_user_email', true),
@@ -41,15 +43,10 @@ CREATE TABLE public.tasks (
     done        boolean NOT NULL DEFAULT false,
     created_at  timestamptz NOT NULL DEFAULT now()
 );
-ALTER TABLE public.tasks ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.tasks FORCE ROW LEVEL SECURITY;
-CREATE POLICY tasks_owner ON public.tasks
-    USING (owner_email = current_setting('app.iap_user_email', true))
-    WITH CHECK (owner_email = current_setting('app.iap_user_email', true));
-CREATE INDEX tasks_owner_idx ON public.tasks (owner_email);
 ```
 
-For **team-shared** tables (everyone sees all rows, but only authors edit their own), use `USING (true)` for `SELECT`, and owner checks for `UPDATE`/`DELETE`/`INSERT`:
+- **Shared reference / team tables** (all signed-in users of the app read and write all rows): omit `owner_email`. The dry-run lists every shared table in `notes` so you confirm with the user.
+- **Custom team-read / author-write** (everyone reads, only authors edit): keep `owner_email` and declare your own policies — `vibe-publisher` leaves custom policies untouched and still enforces `FORCE ROW LEVEL SECURITY`:
 
 ```sql
 CREATE POLICY board_read  ON public.board FOR SELECT USING (true);
@@ -68,7 +65,7 @@ CREATE TABLE public.notes (
     title       text GENERATED ALWAYS AS (doc->>'title') STORED,
     due_on      date GENERATED ALWAYS AS ((doc->>'due_on')::date) STORED
 );
--- + ENABLE/FORCE RLS and the owner policy as above
+-- auto-RLS applies via owner_email
 ```
 Seed line: `{"doc": {"title": "Kickoff", "due_on": "2026-12-10", "tags": ["q1"]}}`. Don't include generated columns in seed rows.
 
@@ -87,7 +84,7 @@ Generate SQL files, never run migrations from the app at startup (the runtime lo
 - Drizzle: `drizzle-kit generate`, then copy the SQL into `migrations/NNNN_*.sql`
 - SQLAlchemy/Alembic: `alembic upgrade head --sql > migrations/0001_init.sql` (remove `BEGIN`/`COMMIT`)
 
-Then add the RLS statements above.
+Add `owner_email text` to per-user tables so auto-RLS applies.
 
 ## Retiring things (the database blocks destructive DDL)
 

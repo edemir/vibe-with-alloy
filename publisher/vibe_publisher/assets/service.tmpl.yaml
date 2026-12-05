@@ -44,6 +44,11 @@ spec:
               value: "${PROJECT_ID}"
             - name: VIBE_STATE_FOLDER
               value: "gs://${STATE_BUCKET}/tenants/${OWNER_SLUG}/${APP_SLUG}/"
+            - name: VIBE_UPLOADS_DIR # the app's private storage folder, mounted as a directory
+              value: "/data/uploads"
+          volumeMounts:
+            - name: app-files
+              mountPath: /data/uploads
           startupProbe:
             httpGet:
               path: /_vibe/alive
@@ -54,7 +59,7 @@ spec:
               port: 8080
 
         - name: alloydb-proxy
-          image: gcr.io/alloydb-connectors/alloydb-auth-proxy:latest
+          image: "${PROXY_IMAGE}" # digest-pinned (settings.PROXY_IMAGE)
           args:
             - "projects/${PROJECT_ID}/locations/${REGION}/clusters/${RESOURCE_ID}/instances/primary"
             - "--psc"
@@ -70,3 +75,12 @@ spec:
               port: 9090
             periodSeconds: 2
             failureThreshold: 20
+      volumes:
+        - name: app-files
+          csi:
+            driver: gcsfuse.run.googleapis.com
+            readOnly: false
+            volumeAttributes:
+              bucketName: "${STATE_BUCKET}"
+              # Only this app's managed folder; IAM on the folder is the real boundary.
+              mountOptions: "only-dir=tenants/${OWNER_SLUG}/${APP_SLUG},file-mode=666,dir-mode=777"

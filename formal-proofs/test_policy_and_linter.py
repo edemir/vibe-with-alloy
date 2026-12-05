@@ -19,6 +19,7 @@ ROOT = THIS_DIR.parent
 sys.path.insert(0, str(THIS_DIR))
 
 from vibe_lint import lint_bundle, lint_service_manifest, lint_source_tree  # noqa: E402
+from vibe_publisher.settings import PROXY_IMAGE  # noqa: E402
 
 
 def render_golden_manifest(
@@ -46,6 +47,7 @@ def render_golden_manifest(
         APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{project_id}/vibe-apps/dealdesk@sha256:1234567890abcdef",
         DB_RUNTIME_ROLE=db_role,
         DB_RUNTIME_ROLE_URLENC=db_role.replace("@", "%40"),
+        PROXY_IMAGE=PROXY_IMAGE,
     )
 
 
@@ -244,6 +246,8 @@ spec:
             "publisher_url": "https://vibe-publisher-abc-uw.a.run.app",
             "allowed_email_domains": "acme.com",
             "team_share": "group:vibe-team@acme.com",
+            "builders_group": "group:vibe-builders@acme.com",
+            "admin_contact": "#platform-help",
         }
         self.assertEqual(placeholders, set(values))
         rendered = re.sub(r"\$\{([a-z_]+)\}", lambda m: values[m.group(1)], tpl)

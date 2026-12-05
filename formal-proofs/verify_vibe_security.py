@@ -2143,6 +2143,143 @@ def verify_theorem_18_iap_only_sharing() -> TheoremReport:
     )
 
 
+
+
+# ============================================================================
+# THEOREM 19: Owner-Scoped Log Reads & Tenant-Directory Volume Confinement
+# ============================================================================
+def verify_theorem_19_owner_scoped_logs_and_mount() -> TheoremReport:
+    import asyncio
+    import datetime as dt
+
+    from fakes import SETTINGS, FakeCloud
+    from vibe_publisher import gcp, lint, naming
+    from vibe_publisher.identity import Caller
+    from vibe_publisher.pipeline import OwnershipError, Publisher
+    from vibe_publisher.render import render_manifest
+
+    t0 = time.perf_counter()
+    counterexamples: list[str] = []
+
+    # 1. Live probe: 16-bit slug collision cannot read another owner's logs via `Publisher.logs`.
+    email_a, email_b = _find_owner_slug_collision()
+    alice = Caller(email_a, naming.owner_slug(email_a), naming.owner_label(email_a))
+    mallory = Caller(email_b, naming.owner_slug(email_b), naming.owner_label(email_b))
+    names_a = naming.derive(alice.email, "team-tracker", project_id=SETTINGS.project_id,
+                            region=SETTINGS.region, state_bucket=SETTINGS.state_bucket)
+    cloud = FakeCloud()
+    cloud.services[names_a.resource_id] = {
+        "name": names_a.resource_id,
+        "labels": {"vibe_owner_id": alice.owner_label, "vibe_app": "team-tracker"},
+        "url": "https://x.a.run.app",
+    }
+    cloud.logs[names_a.resource_id] = [{"time": "2026-12-04T00:00:00Z", "severity": "ERROR", "text": "secret"}]
+    pub = Publisher(cloud, SETTINGS, today=lambda: dt.date(2026, 12, 4))
+
+    blocked_foreign = False
+    try:
+        asyncio.run(pub.logs(mallory, "team-tracker"))
+    except OwnershipError:
+        blocked_foreign = True
+    calls_after_mallory = [c for c in cloud.names() if c == "read_logs"]
+    own_res = asyncio.run(pub.logs(alice, "team-tracker"))
+    live_owner_gated = blocked_foreign and calls_after_mallory == [] and len(own_res["lines"]) == 1
+
+    # 2. Live probe: `gcp.service_log_filter` enforces canonical quote/space-free grammar.
+    good_flt = gcp.service_log_filter(SETTINGS.project_id, SETTINGS.region, names_a.resource_id, "2026-12-04T00:00:00Z")
+    injections_blocked = True
+    for payload in (
+        f'{names_a.resource_id}" OR resource.type="build',
+        "vibe-publisher",
+        f"{names_a.resource_id} OR 1=1",
+        "vibe--alice--a--b",
+    ):
+        try:
+            gcp.service_log_filter(SETTINGS.project_id, SETTINGS.region, payload, "2026-12-04T00:00:00Z")
+            injections_blocked = False
+        except ValueError:
+            pass
+    live_filter_pinned = (
+        injections_blocked
+        and f'resource.labels.service_name="{names_a.resource_id}"' in good_flt
+        and 'resource.type="cloud_run_revision"' in good_flt
+    )
+
+    # 3. Live probe: rendered `service.tmpl.yaml` mounts ONLY `tenants/<owner>/<app>` andproxy is digest-pinned.
+    rendered = render_manifest(names_a, SETTINGS, f"{names_a.image}@sha256:{'c' * 64}", "2026-12-04")
+    root_mount = rendered.replace(f"only-dir=tenants/{names_a.owner_slug}/{names_a.app_slug},", "")
+    foreign_mount = rendered.replace(
+        f"only-dir=tenants/{names_a.owner_slug}/{names_a.app_slug}",
+        "only-dir=tenants/victim0000/payroll",
+    )
+    live_mount_confined = (
+        lint.lint_service_manifest(rendered) == []
+        and any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(root_mount))
+        and any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(foreign_mount))
+    )
+
+    # Symbolic model: publisher holds project-wide `logging.viewer`, and Cloud Run mounts the shared state bucket.
+    ALICE_ID, BOB_ID, PLATFORM_ID = 1, 2, 3
+
+    def model(owner_gated: bool, filter_pinned: bool, mount_confined: bool):
+        s = z3.Solver()
+        caller_id = z3.Int("caller_id")
+        svc_owner_id = z3.Int("svc_owner_id")
+        queried_log_owner = z3.Int("queried_log_owner")
+        mounted_folder_owner = z3.Int("mounted_folder_owner")
+
+        s.add(caller_id == ALICE_ID)
+        s.add(z3.Or(svc_owner_id == ALICE_ID, svc_owner_id == BOB_ID))
+        s.add(z3.Or(queried_log_owner == svc_owner_id, queried_log_owner == BOB_ID, queried_log_owner == PLATFORM_ID))
+        s.add(z3.Or(mounted_folder_owner == ALICE_ID, mounted_folder_owner == BOB_ID, mounted_folder_owner == PLATFORM_ID))
+
+        log_allowed = z3.BoolVal(True) if not owner_gated else (svc_owner_id == caller_id)
+        if filter_pinned:
+            s.add(queried_log_owner == svc_owner_id)
+        if mount_confined:
+            s.add(mounted_folder_owner == caller_id)
+
+        log_leak = z3.And(log_allowed, queried_log_owner != caller_id)
+        mount_leak = (mounted_folder_owner != caller_id)
+        return s, z3.Or(log_leak, mount_leak), log_allowed
+
+    s_nv, breach_nv, ok_nv = model(live_owner_gated, live_filter_pinned, live_mount_confined)
+    s_nv.add(ok_nv, z3.Not(breach_nv))
+    non_vacuous_ok = s_nv.check() == z3.sat
+
+    for flags, msg in (
+        ((False, True, True),
+         "V1 Slug-Only Log Read: `GET /v1/apps/{app}/logs` without 128-bit `assert_owner` lets a colliding "
+         "`owner_slug` read another tenant's Cloud Run logs via `sa-vibe-publisher`'s `logging.viewer`."),
+        ((True, False, True),
+         'V1 Log-Filter Injection: unvalidated `service_name` interpolation (`" OR resource.type="build`) '
+         "escapes the service scope and dumps Cloud Build and `vibe-publisher` logs across the project."),
+        ((True, True, False),
+         "V1 Unscoped GCS Volume Mount: mounting the state bucket without `only-dir=tenants/<owner>/<app>` "
+         "exposes non-tenant paths inside `/data/uploads`."),
+    ):
+        s_cex, b_cex, _ = model(*flags)
+        s_cex.add(b_cex)
+        if s_cex.check() == z3.sat:
+            counterexamples.append(msg)
+
+    s_v2, b_v2, _ = model(live_owner_gated, live_filter_pinned, live_mount_confined)
+    s_v2.add(b_v2)
+    v2_unsat = s_v2.check() == z3.unsat and live_owner_gated and live_filter_pinned and live_mount_confined
+
+    elapsed = (time.perf_counter() - t0) * 1000
+    return TheoremReport(
+        theorem_id="T19",
+        title="Owner-Scoped Log Reads & `only-dir` GCS Volume Confinement",
+        theory="QF_LIA Access-Scope Model + Live Collision / Filter-Injection / Manifest Probes",
+        artifact_link="pipeline.py :: logs + gcp.py :: service_log_filter + lint.py :: GCS_TENANT_MOUNT",
+        non_vacuous_ok=non_vacuous_ok,
+        v1_counterexamples=counterexamples,
+        v2_unsat_proven=v2_unsat,
+        elapsed_ms=elapsed,
+    )
+
+
 def main() -> int:
     verifiers: list[Callable[[], TheoremReport]] = [
         verify_theorem_1_namespace_and_gcs_bijection,
@@ -2163,6 +2300,7 @@ def main() -> int:
         verify_theorem_16_gate_ordering,
         verify_theorem_17_migration_privilege_confinement,
         verify_theorem_18_iap_only_sharing,
+        verify_theorem_19_owner_scoped_logs_and_mount,
     ]
 
     print("=" * 92)

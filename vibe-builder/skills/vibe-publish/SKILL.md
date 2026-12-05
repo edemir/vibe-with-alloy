@@ -1,40 +1,48 @@
 ---
 name: vibe-publish
-description: "Publish a locally built app to the company's shared Google Cloud housing project so teammates can use it behind company sign-in. Packages the app, ports local state (PGlite, SQLite, JSONL/JSON files, ./uploads, localStorage) to a managed PostgreSQL 18 database (AlloyDB Express) plus private file storage, then hands the bundle to the organization's vibe-publisher service, which provisions, checks, builds, and deploys everything server-side. Use ONLY when the user asks to deploy, publish, host, ship, go live, share with the team or a coworker, list or unpublish their published apps. Don't use while building, prototyping, or iterating locally (keep local state; follow the workgroup skill's local defaults), for setting up the housing project (admins run `housing/bootstrap.sh`), for SQL/search/AI query design (`alloydb-ai-data`), or for apps with no saved data that can stay static."
+description: "Publish a locally built app to the company's shared Google Cloud housing project so teammates can use it behind company sign-in, or inspect logs, share, list, or unpublish a published app. Ports local state (PGlite, SQLite, JSONL/JSON files, ./uploads, localStorage) to a managed PostgreSQL 18 database (AlloyDB Express) plus private mounted file storage, then sends a tarball in one call to the organization's vibe-publisher service, which builds (via buildpacks or Dockerfile), applies auto-RLS and migrations, deploys, and streams build/runtime logs server-side. Use ONLY when the user asks to deploy, publish, host, ship, go live, share with the team or a coworker, check live logs, list, or unpublish their apps. Don't use while building or iterating locally, for setting up the housing project (`housing/bootstrap.sh`), for SQL/AI query design (`alloydb-ai-data`), or for purely static widgets."
 ---
 
 # Publish a Local App for the Team
 
-The builder only packages and uploads. **`vibe-publisher`** (a private Cloud Run service in the housing project) owns everything privileged: database creation, per-app identities, schema migrations, the policy gate, image builds, Cloud Run + IAP deployment, and sharing. The builder needs nothing beyond permission to call it. Never run `gcloud alloydb|run|iam|builds` yourself to publish.
+The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in the shell project handles everything heavy and privileged (buildpacks/Docker builds, per-app AlloyDB Express creation, auto-RLS, non-superuser migrations, digest-pinned Cloud Run + IAP deploy, sharing, and log tails). Never run `gcloud alloydb|run|iam|builds` yourself to publish.
 
-**Product-language UX:** say "publishing", "your team database", "company sign-in". Don't mention AlloyDB, IAP, PSC, service accounts, or Cloud Build unless asked. If the user isn't signed in, give them only `gcloud auth login` with their work account.
+**Plain-language UX:** say "publishing", "your team database", "company sign-in". Never mention AlloyDB, IAP, PSC, buildpacks, gcsfuse, service accounts, or Cloud Build unless asked.
 
-**Config:** read `publisher_url`, `allowed_email_domains`, and `team_share` from the `<org>-vibe-workgroup` skill (fallback: `$VIBE_PUBLISHER_URL`). If there's no publisher URL, stop and say that a platform admin has to run `housing/bootstrap.sh` first.
+**Config:** read `publisher_url`, `allowed_email_domains`, `team_share`, `builders_group`, and `admin_contact` from `<org>-vibe-workgroup` (fallback: `$VIBE_PUBLISHER_URL`). If missing, stop and tell the user their platform admin needs to run `housing/bootstrap.sh`.
 
-## Flow (do these in order; confirm the plan with the user in one short message first)
+## Flow (confirm the plan in one short plain-English message before publishing)
 
-1. **Detect local state.** Look for PGlite (`@electric-sql/pglite`, `./data/pgdata`), SQLite (`*.db`, `*.sqlite`, `better-sqlite3`, `sqlite3`), JSON/JSONL files, `./uploads`/`./data/uploads`, and browser `localStorage`/`IndexedDB`. Pure static apps with no saved data skip steps 2–3 and seed.
-2. **Port the schema** into `migrations/NNNN_description.sql` (e.g. `0001_init.sql`) by following `references/porting.md`. Every user-owned table gets `owner_email` + `ENABLE`/`FORCE ROW LEVEL SECURITY`. Migrations are immutable once published: change the schema by adding `0002_...`, never by editing `0001`. No `COMMIT`/`ROLLBACK`, role changes, `DROP TABLE/COLUMN`, or `TRUNCATE` (the gate rejects them).
-3. **Keep one codebase, two modes.** Hide storage behind three thin seams, `db`, `currentUser()`, and `saveFile/getFile`, switched by `VIBE_MODE=local|cloud` (locally: PGlite, `VIBE_LOCAL_USER` or `me@localhost`, `./data/uploads`). Cloud mode must follow `references/runtime_contract.md`: the `/_vibe/alive` probe touches no SQL, pool min 0 / max 10, transaction-local identity from verified IAP headers, files in `$VIBE_STATE_FOLDER`, and no DDL at startup. Local mode keeps working unchanged.
-4. **Package** a `.tgz` whose root contains a `Dockerfile` that listens on `:8080` (start from `assets/Dockerfile.node` or `assets/Dockerfile.python`), the source, `migrations/`, and optionally `seed/<table>.jsonl`. Exclude `.git`, `node_modules`, `.env*`, local databases, and `data/`. Size limits: 50 MB compressed and 250 MB unpacked.
-   - **Data import is opt-in.** The default is a schema-only publish. Write `seed/` and publish with `"import": "seed"` only if the user explicitly wants their local rows to come along (warn first if they contain personal data). Each table imports once, and rows import *as the user*: RLS applies, so leave `owner_email` out and let the column default fill it.
-5. **Upload, dry-run, publish** (where `TOKEN=$(gcloud auth print-identity-token)`; all calls send `Authorization: Bearer $TOKEN`):
+1. **Drive sign-in & access check yourself.**
+   - Install `gcloud` quietly if missing. Check `gcloud config get-value account`; if empty or not in `allowed_email_domains`, run `gcloud auth login` (add `--no-launch-browser` on remote/SSH machines) so the user's only action is clicking their `@<company>` account once.
+   - Mint a fresh token before each call (`T=$(gcloud auth print-identity-token)`) and check `curl -sf -H "Authorization: Bearer $T" "$PUB/v1/whoami"`.
+   - On HTTP 403, stop and say: *"You don't have publish access yet — ask `<admin_contact>` to add you to `<builders_group>`."*
+2. **Port local state (`references/porting.md`).**
+   - Put DDL in `migrations/0001_init.sql`. If the app was already published, check `GET $PUB/v1/apps/<app>` first and add `0002_...sql` — never edit an applied migration.
+   - **Auto-RLS convention:** add an `owner_email text` column to every per-user table; `vibe-publisher` automatically sets the current-user default, index, and `FORCE ROW LEVEL SECURITY` owner policy. Tables *without* `owner_email` are shared across all signed-in users of the app (write explicit `CREATE POLICY` only for custom rules like team-read / author-write).
+   - No `COMMIT`/`ROLLBACK`, role changes, `DROP TABLE/COLUMN`, `TRUNCATE`, or `BYTEA`/base64 blobs.
+3. **Check the 6-item runtime contract (`references/runtime_contract.md`).**
+   - Listen on `0.0.0.0:$PORT` (`8080`).
+   - Connect via `DATABASE_URL` with pool `min=0, max=10`, `connect_timeout>=35` (locally, `pglite-server --db=./data/pgdata --run "<dev>" --include-database-url` lets Node and Python use the exact same driver).
+   - `GET /_vibe/alive` returns 200 from memory with zero SQL; no timer/cron SQL pingers.
+   - Every DB request runs in a transaction starting with `SELECT set_config('app.iap_user_email', $1, true)` from `X-Goog-Authenticated-User-Email` (`VIBE_LOCAL_USER` locally).
+   - Read/write uploaded files in `VIBE_UPLOADS_DIR` (`./data/uploads` locally; private mounted folder `/data/uploads` in cloud — never put SQLite/PGlite on `VIBE_UPLOADS_DIR`).
+   - **Dockerfile is optional:** `package.json` (with `"start"`), `requirements.txt`/`pyproject.toml` (`main.py`/`app.py` or `Procfile`), or `go.mod` builds automatically via buildpacks. Copy `assets/Dockerfile.node` or `assets/Dockerfile.python` only when custom system packages are needed.
+4. **Package, dry-run, and publish** (exclude `.git`, `node_modules`, `.venv`, `data/`, `.env*`, local DB files; add `seed/<table>.jsonl` + `-F import=seed` only if the user explicitly opts in to importing local rows):
    ```bash
-   curl -sf -X POST "$PUB/v1/uploads" -H "Authorization: Bearer $TOKEN"      # → upload_id, upload_url, required_headers
-   curl -sf -X PUT --upload-file bundle.tgz -H "Content-Type: application/gzip" \
-        -H "x-goog-content-length-range: 0,52428800" "$UPLOAD_URL"           # send exactly required_headers
-   curl -sN -X POST "$PUB/v1/publish" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-        -d '{"app":"team-tracker","upload_id":"<id>","dry_run":true}'         # NDJSON stream
+   tar czf /tmp/app.tgz --exclude-vcs --exclude=node_modules --exclude=.venv --exclude=data --exclude='.env*' .
+   T=$(gcloud auth print-identity-token)
+   curl -sN -H "Authorization: Bearer $T" -F bundle=@/tmp/app.tgz -F app="Team Tracker" -F dry_run=true "$PUB/v1/publish"
    ```
-   - `app` must match `^[a-z][a-z0-9-]{1,22}[a-z0-9]$` with no `--`.
-   - The last NDJSON line is always one of `dry_run_ok`, `done` (includes `url`), or `error` (`step`, `http_status`, `error`, `details`).
-   - Fix every `error` (a 422 means a policy or SQL problem in *your* bundle), re-package, and re-upload.
-   - After `dry_run_ok`, repeat the call without `dry_run`, using the same `upload_id`.
-   - The first publish creates the team database in seconds. Later publishes reuse it and apply only new migrations.
-6. **Report and manage:**
-   - Give the user the URL. Only they can open it at first.
-   - Share: add `"share": "team"` or `"user:bob@<allowed domain>"` to the publish call, or `POST /v1/apps/<app>/share {"share": ...}`.
-   - List: `GET /v1/apps` (flags apps not republished in 90 days as `stale`).
-   - Unpublish: `POST /v1/apps/<app>/unpublish` removes the app but **keeps the database and files**, so republishing restores it.
+   -*(For bundles 30–50 MB, `POST /v1/uploads` → `PUT` to `upload_url` → JSON `POST /v1/publish` with `upload_id`.)*
+   - Friendly names (`"Team Tracker"`) are normalized automatically (`team-tracker`).
+   - Inspect the `dry_run_ok` event's `tables` map (`private` vs `shared`) and `notes`; if any table is `shared`, confirm with the user that all app users should see those rows.
+   - On `status: "error"` (HTTP 422), read `details` — it includes policy violations, SQL errors, or the **Cloud Build / container startup log tail** — fix the code, repackage, and re-run dry-run.
+   - After `dry_run_ok`, mint a fresh `T` and run the same `POST /v1/publish` without `dry_run=true`.
+5. **Report, share, and debug:**
+   - Share the live URL and note: *"Company sign-in can take about a minute to activate — open it in the browser signed into your `@<company>` account."*
+   - Share on request: `-F share=team` or `POST $PUB/v1/apps/<app>/share -d '{"share":"user:bob@<domain>"}'`.
+   - Live logs: `GET $PUB/v1/apps/<app>/logs?since_minutes=15` (owner-only).
+   - List / inspect / unpublish: `GET /v1/apps`, `GET /v1/apps/<app>`, `POST /v1/apps/<app>/unpublish` (keeps the database and files intact).
 
-> Composes with **`alloydb-ai-data`** when the app needs search, AI functions, Context Sets, or media pointers. Authenticate with `google-cloud-recipe-auth` when installed.
+> Composes with **`alloydb-ai-data`** when the app needs semantic/hybrid search, Gemini in SQL, Context Sets, forecasting, or media lineage (Vertex AI works via default runtime credentials with no API key).

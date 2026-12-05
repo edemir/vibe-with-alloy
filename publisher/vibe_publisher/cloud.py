@@ -20,9 +20,30 @@ class AlreadyExistsError(Exception):
     """Raised by create_* calls when the resource already exists."""
 
 
+class BuildFailedError(Exception):
+    """The tenant's source failed to build. `log_tail` is shown to the owner so their agent can fix it."""
+
+    def __init__(self, build_id: str, log_tail: list[str]):
+        super().__init__(f"build {build_id} failed")
+        self.build_id = build_id
+        self.log_tail = log_tail
+
+
+class DeployFailedError(Exception):
+    """The image deployed but the container never became ready (crash, wrong port, ...)."""
+
+    def __init__(self, reason: str, log_tail: list[str]):
+        super().__init__(reason)
+        self.reason = reason
+        self.log_tail = log_tail
+
+
 class Cloud(Protocol):
     # --- Staging objects (cloudbuild-staging/<owner_label>/...) ---
     async def object_exists(self, path: str) -> bool: ...
+    async def upload_object(self, path: str, src: Path) -> None:
+        """Creates a staging object; never overwrites (ifGenerationMatch=0)."""
+        ...
     async def download_object(self, path: str, dest: Path) -> None: ...
     async def delete_object(self, path: str) -> None: ...
     async def signed_url(
@@ -47,13 +68,23 @@ class Cloud(Protocol):
 
     # --- Build & deploy ---
     async def build_image(
-        self, *, source_url: str, source_sha256: str, image: str, labels: dict[str, str]
+        self, *, source_url: str, source_sha256: str, image: str, labels: dict[str, str],
+        buildpacks: bool = False,
     ) -> str:
         """Builds from a signed GET URL, refusing any archive whose sha256 differs from the
-        bytes that were linted. Returns the pinned `image@sha256:...` reference."""
+        bytes that were linted. Uses the bundle's Dockerfile, or Google Cloud buildpacks when
+        `buildpacks` is set. Returns the pinned `image@sha256:...` reference; raises
+        `BuildFailedError` (with the build log tail) when the tenant's source fails to build."""
         ...
     async def get_service(self, resource_id: str) -> dict | None: ...
-    async def deploy_service(self, resource_id: str, manifest_yaml: str, *, exists: bool) -> str: ...
+    async def deploy_service(self, resource_id: str, manifest_yaml: str, *, exists: bool) -> str:
+        """Raises `DeployFailedError` (with container log tail) if the revision never gets ready."""
+        ...
     async def grant_iap_access(self, resource_id: str, *, member: str, role: str) -> None: ...
     async def list_services(self, owner_label: str) -> list[dict]: ...
     async def delete_service(self, resource_id: str) -> None: ...
+
+    # --- Observability (callers MUST have passed `assert_owner` for `resource_id`, Z3 T19) ---
+    async def read_logs(self, resource_id: str, *, since_s: int, limit: int) -> list[dict]:
+        """Recent log lines of one app service: ``[{"time", "severity", "text"}]``, oldest first."""
+        ...

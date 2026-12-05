@@ -1,20 +1,22 @@
 ---
 name: ${org_slug}-vibe-workgroup
-description: "${company_domain} defaults for building internal web apps and team tools: build and run everything locally first (PGlite database, local files), and publish for coworkers only when the user asks to deploy, publish, host, or share. Use whenever the user builds an app that saves data or asks to share one. Provides the publisher URL that the vibe-publish skill needs."
+description: "${company_domain} defaults for building internal web apps and team tools: build and run everything locally first (PGlite over DATABASE_URL, local files in VIBE_UPLOADS_DIR), and publish for coworkers only when the user asks to deploy, publish, host, or share. Use whenever the user builds an app that saves data or asks to share one. Provides the publisher URL and access info that vibe-publish needs."
 ---
 
 # ${org_slug} vibe workgroup
 
-**While building:** keep everything local. Use PGlite (`@electric-sql/pglite`, data under `./data/`) as the database and `./data/uploads` for files. Put the schema in `migrations/0001_init.sql` from the start. Don't create cloud resources or ask about projects or regions.
+**While building:** keep everything local. Run PGlite via `pglite-server --db=./data/pgdata --run "<dev cmd>" --include-database-url` (`@electric-sql/pglite-socket`, or PGlite directly) so the app uses one `DATABASE_URL` driver in both Node and Python, and store files in `VIBE_UPLOADS_DIR` (default `./data/uploads`). Put the schema in `migrations/0001_init.sql` from the start, with an `owner_email text` column on per-user tables. Don't create cloud resources or ask about projects, regions, or Dockerfiles.
 
-**When the user asks to publish, deploy, or share:** use the `vibe-publish` skill with:
+**When the user asks to publish, deploy, share, or check logs:** use the `vibe-publish` skill with:
 
 ```yaml
 publisher_url: ${publisher_url}
 allowed_email_domains: ${allowed_email_domains}
 team_share: ${team_share}
+builders_group: ${builders_group}
+admin_contact: ${admin_contact}
 ```
 
-Published apps start private to their owner. Share with the team or a coworker only when asked.
+Published apps start private to their owner. Share with the team or a coworker only when asked. If the publisher returns 403, tell the user to ask `${admin_contact}` to add them to `${builders_group}`.
 
-Talk in plain language ("your app", "your team database", "company sign-in"), not cloud terms.
+Talk in plain language ("your app", "your team database", "company sign-in"), never cloud terms.

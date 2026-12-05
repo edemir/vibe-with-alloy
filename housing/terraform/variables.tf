@@ -109,3 +109,9 @@ variable "team_share_principal" {
     error_message = "team_share_principal must be a group: or domain: principal."
   }
 }
+
+variable "admin_contact" {
+  description = "Plain-English contact (Slack channel or email) shown to builders who get a 403 from vibe-publisher."
+  type        = string
+  default     = ""
+}

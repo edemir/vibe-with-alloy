@@ -7,7 +7,7 @@ from unittest import mock
 
 from fakes import GOOD_APP, SETTINGS, make_bundle
 
-from vibe_publisher import lint, naming, uploads
+from vibe_publisher import gcp, lint, naming, settings, uploads
 from vibe_publisher.identity import Caller
 from vibe_publisher.pipeline import OwnershipError, assert_owner
 from vibe_publisher.render import ManifestPolicyError, render_manifest
@@ -33,6 +33,13 @@ class NamingTests(unittest.TestCase):
             self.assertRegex(n.db_runtime_role, naming.RUNTIME_ROLE_RE)
             self.assertLessEqual(len(n.runtime_sa_id), 30)
             self.assertTrue(n.state_folder.startswith(f"gs://{SETTINGS.state_bucket}/tenants/{n.owner_slug}/"))
+
+    def test_friendly_app_name_normalization(self):
+        self.assertEqual(naming.normalize_app_name("Team Tracker!"), "team-tracker")
+        self.assertEqual(naming.normalize_app_name("2026 Q1 Budget"), "app-2026-q1-budget")
+        self.assertEqual(naming.validate_app_slug(naming.normalize_app_name("My App")), "my-app")
+        with self.assertRaises(naming.NamingError):
+            naming.validate_app_slug(naming.normalize_app_name("!"))
 
     def test_bad_app_slugs(self):
         for slug in ("ab", "Tracker", "a--b", "-abc", "abc-", "a_b_c", "x" * 25, "../etc"):
@@ -101,7 +108,6 @@ class UploadTests(unittest.TestCase):
 
     def test_load_bundle_rejections(self):
         cases = {
-            "no_dockerfile": {"server.js": "x"},
             "bad_migration_name": {"Dockerfile": "FROM x", "migrations/init.sql": "SELECT 1;"},
             "seed_not_object": {"Dockerfile": "FROM x", "seed/items.jsonl": "[1,2]\n"},
             "seed_bad_json": {"Dockerfile": "FROM x", "seed/items.jsonl": "{nope\n"},
@@ -155,6 +161,35 @@ class LintTests(unittest.TestCase):
     def test_good_app_is_clean(self):
         self.assertEqual(lint.lint_bundle(self._tree(GOOD_APP)), [])
 
+    def test_dockerfile_optional_with_buildpack_markers(self):
+        self.assertEqual(lint.lint_bundle(self._tree({"package.json": "{}", "server.js": "x"})), [])
+        self.assertEqual(lint.lint_bundle(self._tree({"requirements.txt": "fastapi", "main.py": "x"})), [])
+        errs = lint.lint_bundle(self._tree({"server.js": "x"}))
+        self.assertTrue(any("BUNDLE_LAYOUT" in e for e in errs), errs)
+
+    def test_gcsfuse_db_lock_trap_and_table_classification(self):
+        errs = lint.lint_bundle(self._tree({
+            "package.json": "{}",
+            "db.js": "new PGlite(process.env.VIBE_UPLOADS_DIR + '/pg')",
+        }))
+        self.assertTrue(any("GCSFUSE_DB_LOCK_TRAP" in e for e in errs), errs)
+        migs = [
+            ("0001_init.sql",
+             "CREATE TABLE tasks (id bigint primary key, owner_email text, title text);\n"
+             "CREATE TABLE categories (id bigint primary key, name text);\n"
+             "CREATE TABLE board (id bigint primary key, owner_email text);\n"
+             "CREATE POLICY board_read ON board FOR SELECT USING (true);\n"),
+            ("0002_notes.sql",
+             "CREATE TABLE notes (id bigint primary key);\n"
+             "ALTER TABLE notes ADD COLUMN owner_email text;\n"),
+        ]
+        self.assertEqual(lint.classify_tables(migs), {
+            "tasks": "private",
+            "categories": "shared",
+            "board": "custom",
+            "notes": "private",
+        })
+
 
 class RenderTests(unittest.TestCase):
     def setUp(self):
@@ -167,9 +202,36 @@ class RenderTests(unittest.TestCase):
         self.assertIn(self.names.runtime_sa_email, m)
         self.assertEqual(lint.lint_service_manifest(m), [])
 
-    def test_unpinned_image_is_rejected(self):
+    def test_unpinned_image_or_proxy_or_bad_mount_is_rejected(self):
         with self.assertRaises(ManifestPolicyError):
             render_manifest(self.names, SETTINGS, f"{self.names.image}:latest", "2026-12-03")
+        good = render_manifest(self.names, SETTINGS, f"{self.names.image}@sha256:{'b' * 64}", "2026-12-03")
+        unpinned_proxy = good.replace(SETTINGS.proxy_image, "gcr.io/alloydb-connectors/alloydb-auth-proxy:latest")
+        self.assertTrue(any("IMMUTABLE_DIGEST" in e for e in lint.lint_service_manifest(unpinned_proxy)))
+        root_mount = good.replace(f"only-dir=tenants/{self.names.owner_slug}/{self.names.app_slug},", "")
+        self.assertTrue(any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(root_mount)))
+        cross_mount = good.replace(
+            f"only-dir=tenants/{self.names.owner_slug}/{self.names.app_slug}",
+            "only-dir=tenants/victim0000/secret-app",
+        )
+        self.assertTrue(any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(cross_mount)))
+        with self.assertRaises(RuntimeError):
+            settings._pinned("VIBE_PROXY_IMAGE", "gcr.io/alloydb-connectors/alloydb-auth-proxy:latest")
+
+    def test_log_filter_rejects_injection(self):
+        flt = gcp.service_log_filter("acme-vibe-housing", "us-central1", self.names.resource_id, "2026-12-04T00:00:00Z")
+        self.assertIn(f'resource.labels.service_name="{self.names.resource_id}"', flt)
+        for bad in (
+            'vibe--alice--app" OR resource.type="build',
+            "vibe-publisher",
+            "../other",
+            "vibe--alice--a--b",
+        ):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                gcp.service_log_filter("acme-vibe-housing", "us-central1", bad, "2026-12-04T00:00:00Z")
+        for bad_bid in ('abc" OR 1=1', "short", "a b c d e f g h"):
+            with self.subTest(bad_bid), self.assertRaises(ValueError):
+                gcp.build_log_filter(bad_bid)
 
 
 if __name__ == "__main__":

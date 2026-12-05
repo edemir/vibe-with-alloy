@@ -186,6 +186,73 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn(names(alice).resource_id, cloud.services)
         self.assertIn(names(alice).resource_id, cloud.clusters, "unpublish keeps the database")
 
+    def test_buildpacks_and_auto_rls_and_friendly_name(self):
+        cloud, who = FakeCloud(), caller()
+        no_docker = {
+            "package.json": '{"name": "tracker", "scripts": {"start": "node server.js"}}',
+            "server.js": "require('http').createServer((_, r) => r.end('ok')).listen(process.env.PORT || 8080);\n",
+            "migrations/0001_init.sql": (
+                "CREATE TABLE tasks (id bigint generated always as identity primary key, owner_email text, title text);\n"
+                "CREATE TABLE statuses (code text primary key);\n"
+            ),
+        }
+        dry = run(cloud, who, files=no_docker, app="Team Tracker!", dry_run=True)
+        self.assertEqual(dry[-1]["status"], "dry_run_ok")
+        self.assertEqual(dry[-1]["app"], "team-tracker")
+        lint_ok = [e for e in dry if e.get("step") == "lint_bundle" and e.get("status") == "ok"][0]
+        self.assertEqual(lint_ok["build"], "buildpacks")
+        self.assertEqual(lint_ok["tables"], {"tasks": "private", "statuses": "shared"})
+        self.assertTrue(any("shared tables" in n and "statuses" in n for n in dry[-1]["notes"]))
+
+        cloud = FakeCloud()
+        live = run(cloud, who, files=no_docker, app="Team Tracker!")
+        self.assertEqual(live[-1]["status"], "done", live[-1])
+        bcall = [kw for c, kw in cloud.calls if c == "build_image"][0]
+        self.assertTrue(bcall["buildpacks"])
+        tx = [kw for c, kw in cloud.calls if c == "tenant_transaction"][0]
+        self.assertTrue(any("$vibe_owner$" in sql for sql, _ in tx["statements"]))
+
+    def test_build_and_deploy_failures_surface_log_tails_as_422(self):
+        cloud, who = FakeCloud(), caller()
+        cloud.fail_build_logs = ['Step #1: npm ERR! Missing script: "start"']
+        no_docker = {"package.json": "{}", "server.js": "x"}
+        events = run(cloud, who, files=no_docker)
+        self.assertEqual(events[-1]["step"], "build_image")
+        self.assertEqual(events[-1]["http_status"], 422)
+        self.assertIn('Step #1: npm ERR! Missing script: "start"', events[-1]["details"])
+        self.assertTrue(any("buildpacks" in d for d in events[-1]["details"]))
+
+        cloud = FakeCloud()
+        cloud.fail_deploy_logs = ["ERROR: Error: listen EACCES 0.0.0.0:80"]
+        events = run(cloud, who)
+        self.assertEqual(events[-1]["step"], "deploy")
+        self.assertEqual(events[-1]["http_status"], 422)
+        self.assertIn("ERROR: Error: listen EACCES 0.0.0.0:80", events[-1]["details"])
+
+    def test_app_info_and_owner_scoped_logs(self):
+        cloud, alice, mallory = FakeCloud(), caller(), caller("mallory@acme.com")
+        run(cloud, alice)
+        rid = names(alice).resource_id
+        cloud.logs[rid] = [{"time": "2026-12-04T00:00:00Z", "severity": "ERROR", "text": "boom"}]
+        pub = Publisher(cloud, SETTINGS, today=lambda: TODAY)
+        info = asyncio.run(pub.app_info(alice, "Team Tracker"))
+        self.assertEqual(info["app"], "team-tracker")
+        self.assertEqual([m["filename"] for m in info["migrations"]], ["0001_init.sql"])
+        logs = asyncio.run(pub.logs(alice, "Team Tracker", since_minutes=30, limit=50))
+        self.assertEqual(len(logs["lines"]), 1)
+
+        from vibe_publisher.pipeline import NotFoundError, OwnershipError, PolicyError
+        with self.assertRaises(NotFoundError):
+            asyncio.run(pub.logs(mallory, "team-tracker"))
+        m_rid = names(mallory).resource_id
+        cloud.services[m_rid] = {"name": m_rid, "labels": {"vibe_owner_id": alice.owner_label}, "url": "https://x"}
+        before = len([c for c in cloud.names() if c == "read_logs"])
+        with self.assertRaises(OwnershipError):
+            asyncio.run(pub.logs(mallory, "team-tracker"))
+        self.assertEqual(len([c for c in cloud.names() if c == "read_logs"]), before)
+        with self.assertRaises(PolicyError):
+            asyncio.run(pub.logs(alice, "team-tracker", since_minutes=0))
+
 
 if __name__ == "__main__":
     unittest.main()

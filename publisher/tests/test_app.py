@@ -1,6 +1,8 @@
 import json
 import unittest
 
+from unittest import mock
+
 from fakes import GOOD_APP, SETTINGS, FakeCloud, make_bundle, make_token
 
 from fastapi.testclient import TestClient
@@ -50,6 +52,53 @@ class AppTests(unittest.TestCase):
         self.assertEqual(r.status_code, 422)
         r = self.client.post("/v1/apps/team-tracker/unpublish", headers=self.auth)
         self.assertEqual(r.status_code, 404)
+
+    def test_whoami_and_one_step_multipart_publish_and_logs(self):
+        who = self.client.get("/v1/whoami", headers=self.auth).json()
+        self.assertEqual(who["email"], "alice@acme.com")
+        self.assertTrue(who["team_share_enabled"])
+
+        bundle = make_bundle({"package.json": "{}", "server.js": "require('http')"})
+        r = self.client.post(
+            "/v1/publish", headers=self.auth,
+            data={"app": "Team Tracker!", "dry_run": "true"},
+            files={"bundle": ("app.tgz", bundle, "application/gzip")},
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual([json.loads(x) for x in r.text.splitlines()][-1]["status"], "dry_run_ok")
+
+        r = self.client.post(
+            "/v1/publish", headers=self.auth,
+            data={"app": "Team Tracker!"},
+            files={"bundle": ("app.tgz", bundle, "application/gzip")},
+        )
+        last = [json.loads(x) for x in r.text.splitlines()][-1]
+        self.assertEqual(last["status"], "done", last)
+        self.assertEqual(last["app"], "team-tracker")
+
+        info = self.client.get("/v1/apps/team-tracker", headers=self.auth)
+        self.assertEqual(info.status_code, 200)
+        logs = self.client.get("/v1/apps/team-tracker/logs?since_minutes=15", headers=self.auth)
+        self.assertEqual(logs.status_code, 200)
+
+    def test_multipart_rejects_smuggled_fields_and_oversize(self):
+        bundle = make_bundle({"package.json": "{}"})
+        r = self.client.post(
+            "/v1/publish", headers=self.auth,
+            data={"app": "team-tracker", "owner": "victim@acme.com"},
+            files={"bundle": ("app.tgz", bundle, "application/gzip")},
+        )
+        self.assertEqual(r.status_code, 422)
+        self.assertEqual(self.cloud.calls, [])
+
+        from vibe_publisher import uploads
+        with mock.patch.object(uploads, "MAX_DIRECT_BYTES", 10):
+            r = self.client.post(
+                "/v1/publish", headers=self.auth,
+                data={"app": "team-tracker"},
+                files={"bundle": ("app.tgz", bundle, "application/gzip")},
+            )
+            self.assertEqual(r.status_code, 413)
 
 
 if __name__ == "__main__":

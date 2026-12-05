@@ -258,13 +258,14 @@ resource "google_project_iam_member" "publisher_roles" {
     "roles/cloudbuild.builds.editor",
     "roles/serviceusage.serviceUsageConsumer",
     "roles/logging.logWriter",
+    "roles/logging.viewer",
   ])
   project = var.project_id
   role    = each.value
   member  = "serviceAccount:${google_service_account.vibe_publisher.email}"
 }
 
-# Delegated grants: the publisher may only add/remove the three runtime roles (never Owner/Editor).
+# Delegated grants: the publisher may only add/remove the per-app runtime roles (never Owner/Editor).
 resource "google_project_iam_member" "publisher_delegated_grants" {
   project = var.project_id
   role    = "roles/resourcemanager.projectIamAdmin"
@@ -273,7 +274,7 @@ resource "google_project_iam_member" "publisher_delegated_grants" {
   condition {
     title       = "vibe-runtime-roles-only"
     description = "Publisher may only grant the per-app runtime roles."
-    expression  = "api.getAttribute('iam.googleapis.com/modifiedGrantsByRole', []).hasOnly(['roles/alloydb.client', 'roles/alloydb.databaseUser', 'roles/serviceusage.serviceUsageConsumer'])"
+    expression  = "api.getAttribute('iam.googleapis.com/modifiedGrantsByRole', []).hasOnly(['roles/alloydb.client', 'roles/alloydb.databaseUser', 'roles/aiplatform.user', 'roles/serviceusage.serviceUsageConsumer'])"
   }
 }
 

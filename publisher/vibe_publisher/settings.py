@@ -4,9 +4,27 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import re
 from typing import Mapping
 
 from .identity import GCLOUD_CLI_AUDIENCE
+
+
+PROXY_IMAGE = (
+    "gcr.io/alloydb-connectors/alloydb-auth-proxy:1.18.0"
+    "@sha256:1afab4c04259edf4886b98f4a16e9a902664bf52a037821ecc79b3dc67d8896b"
+)
+BUILDPACKS_BUILDER = (
+    "gcr.io/buildpacks/builder@sha256:0b2f3fcd8108f1a3a5f5d6bbf7fa49fbf139e35da937ad1827c7e91eb91673f3"
+)
+PACK_IMAGE = "gcr.io/k8s-skaffold/pack@sha256:221c0c0d9a90f46f108bb888a1da9e99c82ff631e8b1c63b0223ea951752bd53"
+DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+
+def _pinned(name: str, value: str) -> str:
+    if not DIGEST_RE.search(value):
+        raise RuntimeError(f"{name} must be pinned by digest (@sha256:...)")
+    return value
 
 
 def _csv(value: str) -> tuple[str, ...]:
@@ -26,7 +44,11 @@ class Settings:
     allowed_domains: tuple[str, ...]
     allowed_audiences: tuple[str, ...]
     team_share_principal: str | None = None
-    proxy_image: str = "gcr.io/alloydb-connectors/alloydb-auth-proxy:latest"
+    # Digest-pinned so a new upstream release can't change (or break) every app on its next
+    # deploy. `housing/bootstrap.sh` operators bump these deliberately.
+    proxy_image: str = PROXY_IMAGE
+    buildpacks_builder: str = BUILDPACKS_BUILDER
+    pack_image: str = PACK_IMAGE
 
     @property
     def publisher_db_user(self) -> str:
@@ -52,5 +74,7 @@ class Settings:
             allowed_domains=tuple(d.lower() for d in domains),
             allowed_audiences=audiences,
             team_share_principal=team,
-            proxy_image=env.get("VIBE_PROXY_IMAGE", cls.proxy_image),
+            proxy_image=_pinned("VIBE_PROXY_IMAGE", env.get("VIBE_PROXY_IMAGE", PROXY_IMAGE)),
+            buildpacks_builder=_pinned("VIBE_BUILDPACKS_BUILDER", env.get("VIBE_BUILDPACKS_BUILDER", BUILDPACKS_BUILDER)),
+            pack_image=_pinned("VIBE_PACK_IMAGE", env.get("VIBE_PACK_IMAGE", PACK_IMAGE)),
         )

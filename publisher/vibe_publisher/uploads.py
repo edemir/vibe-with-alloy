@@ -22,6 +22,8 @@ SEED_TABLE_RE = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 MIGRATION_NAME_RE = re.compile(r"^[0-9]{4}_[a-z0-9_]{1,60}\.sql$")
 
 MAX_COMPRESSED_BYTES = 50 * 1024 * 1024
+# Direct multipart uploads to POST /v1/publish stay under Cloud Run's 32 MiB HTTP/1 request cap.
+MAX_DIRECT_BYTES = 30 * 1024 * 1024
 MAX_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
 MAX_MEMBERS = 20_000
 
@@ -38,7 +40,7 @@ def staging_object(owner_label: str, upload_id: str) -> str:
     if not naming.OWNER_LABEL_RE.match(owner_label or ""):
         raise UploadError("invalid owner label")
     if not isinstance(upload_id, str) or not UPLOAD_ID_RE.match(upload_id):
-        raise UploadError("upload_id must be the 32-hex id returned by POST /v1/uploads")
+        raise UploadError("upload_id must be a 32-hex id minted by the publisher")
     return f"{STAGING_ROOT}{owner_label}/{upload_id}.tgz"
 
 
@@ -71,12 +73,11 @@ class Bundle:
     root: Path
     migrations: list[tuple[str, str]] = field(default_factory=list)  # (filename, sql)
     seeds: list[tuple[str, list[dict]]] = field(default_factory=list)  # (table, rows)
+    has_dockerfile: bool = False  # False -> Google Cloud buildpacks build the image
 
 
 def load_bundle(root: Path, *, include_seed: bool) -> Bundle:
-    if not (root / "Dockerfile").is_file():
-        raise UploadError("bundle must contain a Dockerfile at its root")
-    bundle = Bundle(root=root)
+    bundle = Bundle(root=root, has_dockerfile=(root / "Dockerfile").is_file())
     mig_dir = root / "migrations"
     if mig_dir.is_dir():
         for p in sorted(mig_dir.iterdir()):

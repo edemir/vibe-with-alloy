@@ -17,11 +17,11 @@ if str(PUBLISHER_DIR) not in sys.path:
 
 import yaml  # noqa: E402
 
-from vibe_publisher.cloud import AlreadyExistsError  # noqa: E402
+from vibe_publisher.cloud import AlreadyExistsError, BuildFailedError, DeployFailedError  # noqa: E402
 from vibe_publisher.settings import Settings  # noqa: E402
 
 MUTATING = {
-    "delete_object", "create_cluster", "ensure_db_users", "platform_transaction", "tenant_transaction",
+    "upload_object", "delete_object", "create_cluster", "ensure_db_users", "platform_transaction", "tenant_transaction",
     "ensure_service_account", "allow_publisher_on_service_account", "grant_runtime_project_roles",
     "ensure_managed_folder", "build_image", "deploy_service", "grant_iap_access", "delete_service",
 }
@@ -100,6 +100,9 @@ class FakeCloud:
         self.iap: dict[str, list[tuple[str, str]]] = {}
         self.rows: dict[tuple[str, str], int] = {}
         self.fail_tenant_sql = False
+        self.fail_build_logs: list[str] | None = None
+        self.fail_deploy_logs: list[str] | None = None
+        self.logs: dict[str, list[dict]] = {}
         self.on_before_deploy = None  # hook to simulate races
 
     def _rec(self, name: str, **kw: Any) -> None:
@@ -119,6 +122,12 @@ class FakeCloud:
     async def object_exists(self, path: str) -> bool:
         self._rec("object_exists", path=path)
         return path in self.objects
+
+    async def upload_object(self, path: str, src: Path) -> None:
+        self._rec("upload_object", path=path)
+        if path in self.objects:
+            raise AlreadyExistsError(path)
+        self.objects[path] = src.read_bytes()
 
     async def download_object(self, path: str, dest: Path) -> None:
         self._rec("download_object", path=path)
@@ -205,8 +214,12 @@ class FakeCloud:
         self._rec("ensure_managed_folder", prefix=prefix, member=member, role=role)
 
     # build / run
-    async def build_image(self, *, source_url: str, source_sha256: str, image: str, labels: dict[str, str]) -> str:
-        self._rec("build_image", source_url=source_url, source_sha256=source_sha256, image=image)
+    async def build_image(self, *, source_url: str, source_sha256: str, image: str, labels: dict[str, str],
+                          buildpacks: bool = False) -> str:
+        self._rec("build_image", source_url=source_url, source_sha256=source_sha256, image=image,
+                  buildpacks=buildpacks)
+        if self.fail_build_logs is not None:
+            raise BuildFailedError("build-1234", list(self.fail_build_logs))
         return f"{image}@sha256:{'a' * 64}"
 
     async def get_service(self, resource_id: str) -> dict | None:
@@ -218,6 +231,8 @@ class FakeCloud:
 
     async def deploy_service(self, resource_id: str, manifest_yaml: str, *, exists: bool) -> str:
         self._rec("deploy_service", resource_id=resource_id, manifest=manifest_yaml, exists=exists)
+        if self.fail_deploy_logs is not None:
+            raise DeployFailedError("HealthCheckContainerError: port 8080 never opened", list(self.fail_deploy_logs))
         doc = yaml.safe_load(manifest_yaml)
         url = f"https://{resource_id}-abc123-uc.a.run.app"
         self.services[resource_id] = {"name": resource_id, "labels": doc["metadata"]["labels"], "url": url}
@@ -234,3 +249,7 @@ class FakeCloud:
     async def delete_service(self, resource_id: str) -> None:
         self._rec("delete_service", resource_id=resource_id)
         self.services.pop(resource_id, None)
+
+    async def read_logs(self, resource_id: str, *, since_s: int, limit: int) -> list[dict]:
+        self._rec("read_logs", resource_id=resource_id, since_s=since_s, limit=limit)
+        return list(self.logs.get(resource_id, []))[-limit:]

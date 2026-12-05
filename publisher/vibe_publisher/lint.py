@@ -57,6 +57,8 @@ DESTRUCTIVE_SQL_PATTERNS = [
      "PUBLIC_GCS_LEAK: Never expose GCS objects publicly (`make_public`/`allUsers`); gate delivery behind IAP + PostgreSQL RLS."),
     (re.compile(r"\balloydb_ai_nl\b", re.I),
      "LEGACY_NL_EXT: Prefer AlloyDB `QueryData` with declarative Context Sets (`templates`, `facets`, `value_searches`) over legacy `alloydb_ai_nl`."),
+    (re.compile(r"(sqlite3\.connect|better-sqlite3|new\s+Database|new\s+PGlite)\s*\([^)\n]*(VIBE_UPLOADS_DIR|/data/uploads)", re.I),
+     "GCSFUSE_DB_LOCK_TRAP: Never open SQLite or PGlite on `$VIBE_UPLOADS_DIR` (`/data/uploads`); Cloud Storage FUSE has no file locking. Use `DATABASE_URL` in cloud mode."),
 ]
 
 # Applied only to `migrations/*.sql`: tenant DDL must never touch roles, platform schemas,
@@ -239,6 +241,32 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
         if live_get.get("path") != "/_vibe/alive":
             errors.append("SHALLOW_PROBE: Cloud Run `app.livenessProbe.httpGet.path` must target `/_vibe/alive`.")
 
+    if prx_c and not re.search(r"@sha256:[0-9a-f]{64}$", str(prx_c.get("image", ""))):
+        errors.append("IMMUTABLE_DIGEST: `alloydb-proxy.image` must be pinned to an immutable `@sha256:` digest.")
+
+    volumes = pod_spec.get("volumes") if isinstance(pod_spec.get("volumes"), list) else []
+    for vol in volumes:
+        csi = vol.get("csi") if isinstance(vol, dict) and isinstance(vol.get("csi"), dict) else None
+        if csi is None:
+            errors.append("GCS_TENANT_MOUNT: Only Cloud Storage (gcsfuse) volumes are allowed.")
+            continue
+        attrs = csi.get("volumeAttributes") if isinstance(csi.get("volumeAttributes"), dict) else {}
+        opts = [o.strip() for o in str(attrs.get("mountOptions", "")).split(",") if o.strip()]
+        only_dirs = [o.split("=", 1)[1] for o in opts if o.startswith("only-dir=")]
+        expected_bucket = ""
+        if state_folder:
+            expected_bucket = state_folder.removeprefix("gs://").split("/", 1)[0]
+        if (
+            csi.get("driver") != "gcsfuse.run.googleapis.com"
+            or not owner_slug or not app_slug
+            or only_dirs != [f"tenants/{owner_slug}/{app_slug}"]
+            or str(attrs.get("bucketName", "")) != expected_bucket
+        ):
+            errors.append(
+                "GCS_TENANT_MOUNT: Storage volumes must mount exactly `only-dir=tenants/<owner>/<app>` of the "
+                "state bucket named in `VIBE_STATE_FOLDER` (never the bucket root or another tenant's folder)."
+            )
+
     proxy_args = [str(a) for a in (prx_c.get("args") or [])]
     if "--psc" not in proxy_args or "--auto-iam-authn" not in proxy_args or "--address=127.0.0.1" not in proxy_args:
         errors.append(
@@ -287,13 +315,76 @@ def lint_source_tree(src_dir: Path, *, strict: bool = False) -> list[str]:
     return errors
 
 
+# Without a Dockerfile, Google Cloud buildpacks build the app; they need one of these at the root.
+BUILDPACK_MARKERS = (
+    "package.json", "requirements.txt", "pyproject.toml", "Pipfile", "go.mod", "Procfile",
+    "main.py", "app.py", "pom.xml", "build.gradle", "Gemfile", "composer.json",
+)
+
+
 def lint_bundle(bundle_root: Path) -> list[str]:
     """Server-side gate for an uploaded source bundle (enforced before any provisioning)."""
     errors: list[str] = []
-    if not (bundle_root / "Dockerfile").is_file():
-        errors.append("BUNDLE_LAYOUT: A `Dockerfile` is required at the bundle root.")
+    if not (bundle_root / "Dockerfile").is_file() and not any(
+        (bundle_root / m).is_file() for m in BUILDPACK_MARKERS
+    ):
+        errors.append(
+            "BUNDLE_LAYOUT: Nothing to build. Put the app at the bundle root with a `package.json` "
+            "(Node), `requirements.txt`/`pyproject.toml` (Python), or `go.mod`, or add a `Dockerfile`."
+        )
     errors.extend(lint_source_tree(bundle_root, strict=True))
     return errors
+
+
+_CREATE_TABLE_RE = re.compile(
+    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?\s*\(", re.I
+)
+_ADD_OWNER_RE = re.compile(
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?"
+    r"[^;]*?\bADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?owner_email\b", re.I | re.S
+)
+_POLICY_RE = re.compile(
+    r"\bCREATE\s+POLICY\s+\S+\s+ON\s+(?:public\.)?\"?([a-z_][a-z0-9_]*)\"?", re.I
+)
+
+
+def _paren_body(sql: str, open_idx: int) -> str:
+    depth = 0
+    for i in range(open_idx, len(sql)):
+        if sql[i] == "(":
+            depth += 1
+        elif sql[i] == ")":
+            depth -= 1
+            if depth == 0:
+                return sql[open_idx + 1:i]
+    return sql[open_idx + 1:]
+
+
+def classify_tables(migrations: list[tuple[str, str]]) -> dict[str, str]:
+    """Predicts how the publisher's owner convention will treat each table (dry-run report).
+
+    - ``private``: has an ``owner_email`` column and no custom policy → each user sees only
+      their own rows (the publisher adds the default, index, and RLS policy).
+    - ``custom``: the migrations declare their own policies → used as written, RLS forced on.
+    - ``shared``: no ``owner_email`` → every signed-in user of the app can read and change all rows.
+    """
+    owner: set[str] = set()
+    tables: list[str] = []
+    policies: set[str] = set()
+    for _, sql in migrations:
+        sql = re.sub(r"--[^\n]*", "", sql)
+        for m in _CREATE_TABLE_RE.finditer(sql):
+            name = m.group(1).lower()
+            if name not in tables:
+                tables.append(name)
+            if re.search(r"\bowner_email\b", _paren_body(sql, m.end() - 1), re.I):
+                owner.add(name)
+        owner.update(t.lower() for t in _ADD_OWNER_RE.findall(sql))
+        policies.update(t.lower() for t in _POLICY_RE.findall(sql))
+    return {
+        t: "custom" if t in policies else "private" if t in owner else "shared"
+        for t in tables
+    }
 
 
 def main() -> int:
