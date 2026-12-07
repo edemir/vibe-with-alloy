@@ -54,6 +54,9 @@ ALTER ROLE __RUNTIME_ROLE__ CONNECTION LIMIT 120;
 ALTER ROLE __RUNTIME_ROLE__ SET idle_in_transaction_session_timeout = '15s';
 ALTER ROLE __RUNTIME_ROLE__ SET statement_timeout = '30s';
 GRANT USAGE ON SCHEMA public TO __RUNTIME_ROLE__;
+-- On PostgreSQL 18 managed superusers (CREATEROLE without rolsuper), ALTER DEFAULT PRIVILEGES
+-- FOR ROLE requires membership in the target role.
+GRANT vibe_app_owner TO CURRENT_USER;
 ALTER DEFAULT PRIVILEGES FOR ROLE vibe_app_owner IN SCHEMA public
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO __RUNTIME_ROLE__;
 ALTER DEFAULT PRIVILEGES FOR ROLE vibe_app_owner IN SCHEMA public

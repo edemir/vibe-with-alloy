@@ -190,6 +190,21 @@ resource "google_network_connectivity_service_connection_policy" "alloydb_psc" {
   depends_on = [google_project_service.apis]
 }
 
+resource "google_dns_managed_zone" "alloydb_psc" {
+  name        = "vibe-alloydb-psc-${var.region}"
+  dns_name    = "${var.region}.alloydb-psc.goog."
+  description = "Private DNS zone mapping per-app AlloyDB Express pscDnsName records to auto-PSC IPs."
+  visibility  = "private"
+
+  private_visibility_config {
+    networks {
+      network_url = google_compute_network.vibe_vpc.id
+    }
+  }
+
+  depends_on = [google_project_service.apis]
+}
+
 # 5. Hierarchical Namespace GCS Bucket (Tenant Managed Folders)
 resource "google_storage_bucket" "vibe_state" {
   name                        = local.state_bucket_name
@@ -262,6 +277,7 @@ resource "google_project_iam_member" "publisher_roles" {
     "roles/serviceusage.serviceUsageConsumer",
     "roles/logging.logWriter",
     "roles/logging.viewer",
+    "roles/dns.admin",
   ])
   project = var.project_id
   role    = each.value
@@ -302,6 +318,13 @@ resource "google_service_account_iam_member" "publisher_runs_builds_as_builder" 
 
 # `sa-vibe-builder` ONLY pushes images. ZERO storage access: sources arrive via a per-object,
 # sha256-pinned signed URL, so one tenant's build can never read another tenant's upload (Z3 T14).
+resource "google_artifact_registry_repository_iam_member" "publisher_read" {
+  location   = google_artifact_registry_repository.vibe_apps.location
+  repository = google_artifact_registry_repository.vibe_apps.name
+  role       = "roles/artifactregistry.reader"
+  member     = "serviceAccount:${google_service_account.vibe_publisher.email}"
+}
+
 resource "google_artifact_registry_repository_iam_member" "builder_push" {
   location   = google_artifact_registry_repository.vibe_apps.location
   repository = google_artifact_registry_repository.vibe_apps.name
@@ -324,6 +347,7 @@ locals {
     VIBE_STATE_BUCKET         = google_storage_bucket.vibe_state.name
     VIBE_VPC_NETWORK          = google_compute_network.vibe_vpc.name
     VIBE_VPC_SUBNET           = google_compute_subnetwork.cloudrun_egress.name
+    VIBE_PSC_DNS_ZONE         = google_dns_managed_zone.alloydb_psc.name
     VIBE_PUBLISHER_SA         = google_service_account.vibe_publisher.email
     VIBE_BUILDER_SA           = google_service_account.vibe_builder.email
     VIBE_ALLOWED_DOMAINS      = join(",", var.allowed_email_domains)

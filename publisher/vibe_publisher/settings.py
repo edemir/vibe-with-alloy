@@ -44,6 +44,7 @@ class Settings:
     allowed_domains: tuple[str, ...]
     allowed_audiences: tuple[str, ...]
     team_share_principal: str | None = None
+    psc_dns_zone: str | None = None
     # Digest-pinned so a new upstream release can't change (or break) every app on its next
     # deploy. `housing/bootstrap.sh` operators bump these deliberately.
     proxy_image: str = PROXY_IMAGE
@@ -74,6 +75,7 @@ class Settings:
             allowed_domains=tuple(d.lower() for d in domains),
             allowed_audiences=audiences,
             team_share_principal=team,
+            psc_dns_zone=env.get("VIBE_PSC_DNS_ZONE", "").strip() or None,
             proxy_image=_pinned("VIBE_PROXY_IMAGE", env.get("VIBE_PROXY_IMAGE", PROXY_IMAGE)),
             buildpacks_builder=_pinned("VIBE_BUILDPACKS_BUILDER", env.get("VIBE_BUILDPACKS_BUILDER", BUILDPACKS_BUILDER)),
             pack_image=_pinned("VIBE_PACK_IMAGE", env.get("VIBE_PACK_IMAGE", PACK_IMAGE)),

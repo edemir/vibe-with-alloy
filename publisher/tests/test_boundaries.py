@@ -275,10 +275,10 @@ class RenderTests(unittest.TestCase):
             if method == "POST" and url.endswith("/builds"):
                 return {
                     "name": "operations/build/acme/11111111-2222-3333-4444-555555555555",
-                    "done": True,
-                    "error": {"code": 2, "message": "Build failed; check build logs"},
-                    "metadata": {"build": {"id": "11111111-2222-3333-4444-555555555555", "status": "FAILURE"}},
+                    "metadata": {"build": {"id": "11111111-2222-3333-4444-555555555555", "status": "QUEUED"}},
                 }
+            if method == "GET" and url.endswith("/builds/11111111-2222-3333-4444-555555555555"):
+                return {"id": "11111111-2222-3333-4444-555555555555", "status": "FAILURE"}
             if method == "POST" and url.endswith("/entries:list"):
                 return {"entries": [{"timestamp": "2026-12-07T00:00:00Z", "severity": "ERROR",
                                      "textPayload": "npm ERR! Missing script: start"}]}

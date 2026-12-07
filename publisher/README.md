@@ -75,16 +75,17 @@ python formal-proofs/verify_vibe_security.py                         # imports t
 
 `vibe_publisher/cloud.py` defines the `Cloud` protocol. `gcp.py` implements it with Google REST APIs (AlloyDB v1beta Express, IAM, CRM, GCS managed folders, Cloud Build, Cloud Run v1/v2, IAP) and the AlloyDB Python connector.
 
-## ⚠️ Live E2E checklist (not yet verified against real GCP)
+## Live E2E checklist (verified on `demir-vibe-housing`, `us-west1`)
 
-`gcp.py` is covered by type-level review only. Unit tests and proofs run against `FakeCloud`. Before relying on it, run one publish in a scratch housing project and confirm:
+Verified end-to-end against real GCP with a zero-Dockerfile Node.js app:
 
-- [ ] AlloyDB Express cluster create (`expressConfig.enabled`, PSC, `initialUser`) finishes in seconds and the primary instance becomes `READY`.
-- [ ] The connector (`ip_type="PSC"`, IAM auth) reaches the instance from the publisher's Direct VPC egress (DNS for the PSC endpoint resolves; firewall allows 5433).
-- [ ] The IAM DB users are created (superuser for the publisher SA, plain user for the runtime SA). The impersonated tenant login works.
-- [ ] Conditional `projectIamAdmin` lets the publisher grant exactly the 4 runtime roles, and refuses anything else.
-- [ ] Managed-folder IAM, direct multipart staging, V4 signed PUT/GET, and Cloud Run GCS volume mount (`only-dir=tenants/<owner>/<app>` at `/data/uploads`) work without bucket-wide list rights (if gcsfuse requires bucket-level list on managed folders, switch to per-app buckets).
-- [ ] `buildpacks` build (without a `Dockerfile`) succeeds via `gcr.io/k8s-skaffold/pack` + `gcr.io/buildpacks/builder`, and build/deploy failures return log tails in `details`.
-- [ ] Cloud Build as `sa-vibe-builder` fetches the signed URL, passes `sha256sum -c`, pushes, and returns a digest.
-- [ ] Cloud Run create/replace with IAP enabled. The `run.invoker` binding is the IAP service agent only, and a teammate with IAP access can open the URL.
-- [ ] `GET /v1/apps` lists the app. `unpublish` removes only the service, and republish restores it with data intact.
+- [x] AlloyDB Express cluster create (`expressConfig.enabled`, PSC, `initialUser`) finishes in seconds and the primary instance becomes `READY`.
+- [x] The connector (`ip_type="PSC"`, IAM auth) and `alloydb-auth-proxy --psc` reach the instance from Direct VPC egress via the private `<region>.alloydb-psc.goog.` Cloud DNS zone.
+- [x] The IAM DB users are created (`alloydbiamuser` + `alloydbsuperuser` for publisher, `alloydbiamuser` for runtime). Impersonated non-superuser tenant login applies migrations + auto-RLS + seed import.
+- [x] Conditional `projectIamAdmin` lets the publisher grant exactly the 4 runtime roles.
+- [x] Managed-folder IAM, direct multipart staging, V4 signed GET, and Cloud Run `gcsfuse` `only-dir=tenants/<owner>/<app>` mount at `/data/uploads` work without bucket-wide list rights (70 ms mount).
+- [x] `buildpacks` build (without a `Dockerfile`) succeeds via `gcr.io/k8s-skaffold/pack` + `gcr.io/buildpacks/builder`, and build failures return HTTP `422` with the Cloud Build log tail in `details`.
+- [x] Cloud Build as `sa-vibe-builder` fetches the signed URL, passes `sha256sum -c`, pushes, and returns a digest.
+- [x] Cloud Run create & Knative `PUT` update with IAP enabled; `run.invoker` is the IAP service agent only; direct `curl` with forged IAP headers returns `401` (`x-goog-iap-generated-response: true`).
+- [x] `GET /v1/apps`, `GET /v1/apps/{app}`, `GET /v1/apps/{app}/logs` (audit-noise filtered), and `POST /v1/apps/{app}/share` all succeed.
+- [ ] Interactive browser sign-in click + `unpublish` -> `republish` restore (ready to verify in browser at the deployed URL).

@@ -2012,7 +2012,7 @@ def verify_theorem_17_migration_privilege_confinement() -> TheoremReport:
     live_login_superuser = not (
         tenant and all(naming.RUNTIME_ROLE_RE.match(kw["db_role"]) and kw["db_role"] ==
                        kw["runtime_sa_email"].removesuffix(".gserviceaccount.com") for kw in tenant)
-        and "(runtime, [])" in GCP_ADAPTER_PATH.read_text(encoding="utf-8")
+        and '(runtime, ["alloydbiamuser"])' in GCP_ADAPTER_PATH.read_text(encoding="utf-8")
     )
     live_platform_touches_tenant = any(
         re.search(r"\bpublic\.|\bitems\b", s) for s in publisher_sql

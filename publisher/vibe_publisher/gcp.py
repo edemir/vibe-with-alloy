@@ -36,12 +36,13 @@ BUILD = "https://cloudbuild.googleapis.com/v1"
 RUN2 = "https://run.googleapis.com/v2"
 IAP = "https://iap.googleapis.com/v1"
 LOGGING = "https://logging.googleapis.com/v2"
+DNS = "https://dns.googleapis.com/dns/v1"
 INVOKER = "roles/run.invoker"
 
 
 class CloudApiError(RuntimeError):
     def __init__(self, method: str, url: str, status: int, body: str):
-        super().__init__(f"{method} {url.split('?')[0]} -> HTTP {status}: {body[:500]}")
+        super().__init__(f"{method} {url.split('?')[0]} -> HTTP {status}: {' '.join(body.split())[:800]}")
         self.status = status
 
 
@@ -66,6 +67,7 @@ def service_log_filter(project_id: str, region: str, resource_id: str, since_iso
         f' AND resource.labels.location="{region}"'
         f' AND resource.labels.service_name="{resource_id}"'
         f' AND timestamp>="{since_iso}"'
+        ' AND NOT logName:"cloudaudit.googleapis.com"'
     )
 
 
@@ -256,10 +258,51 @@ class GcpCloud:
             await self._wait(op or {}, ALLOYDB)
         except AlreadyExistsError:
             pass
+        await self._ensure_psc_dns(resource_id)
+
+    async def _ensure_psc_dns(self, resource_id: str) -> None:
+        """Waits for AlloyDB auto-PSC endpoint IP and writes the private A record for `pscDnsName`."""
+        if not self.s.psc_dns_zone:
+            return
+        inst_url = f"{ALLOYDB}/{self._cluster(resource_id)}/instances/primary"
+        psc_dns, ip = "", ""
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            inst = await self._call("GET", inst_url) or {}
+            psc = inst.get("pscInstanceConfig") or {}
+            psc_dns = str(psc.get("pscDnsName") or "")
+            conns = psc.get("pscAutoConnections") or []
+            active = [c for c in conns if c.get("ipAddress") and c.get("status") == "ACTIVE"]
+            if psc_dns and active:
+                ip = str(active[0]["ipAddress"])
+                break
+            await asyncio.sleep(3)
+        if not (psc_dns and ip):
+            raise RuntimeError(f"AlloyDB PSC endpoint for {resource_id} did not become ACTIVE with an IP")
+        if not psc_dns.endswith("."):
+            psc_dns += "."
+        rr_base = f"{DNS}/projects/{self.s.project_id}/managedZones/{self.s.psc_dns_zone}/rrsets"
+        existing = await self._call("GET", f"{rr_base}/{_q(psc_dns)}/A", ok404=True)
+        if existing and existing.get("rrdatas") == [ip]:
+            return
+        body = {"name": psc_dns, "type": "A", "ttl": 30, "rrdatas": [ip]}
+        if existing:
+            await self._call("PATCH", f"{rr_base}/{_q(psc_dns)}/A", json=body)
+        else:
+            try:
+                await self._call("POST", rr_base, json=body)
+            except AlreadyExistsError:
+                pass
 
     async def ensure_db_users(self, resource_id: str, *, superuser: str, runtime: str) -> None:
+        await self._ensure_psc_dns(resource_id)
         base = f"{ALLOYDB}/{self._cluster(resource_id)}/users"
-        for user, roles in ((superuser, ["alloydbsuperuser"]), (runtime, [])):
+        for user, roles in (
+            (superuser, ["alloydbiamuser", "alloydbsuperuser"]),
+            (runtime, ["alloydbiamuser"]),
+        ):
+            if await self._call("GET", f"{base}/{_q(user)}", ok404=True) is not None:
+                continue
             try:
                 await self._call("POST", f"{base}?userId={_q(user)}",
                                  json={"userType": "ALLOYDB_IAM_USER", "databaseRoles": roles})
@@ -388,15 +431,23 @@ class GcpCloud:
         }
         op = await self._call("POST", f"{BUILD}/{self.parent}/builds", json=build)
         meta_build = ((op or {}).get("metadata") or {}).get("build") or {}
-        done = await self._wait(op or {}, BUILD, timeout_s=1500, return_op_on_error=True)
-        # Cloud Build sets `op.error` when a build fails and leaves the Build under `op.metadata.build`.
-        done_meta = (done.get("metadata") or {}).get("build") or {}
-        result = done_meta if "error" in done else done
-        status = result.get("status") or ("FAILURE" if "error" in done else "UNKNOWN")
+        bid = str(meta_build.get("id") or "")
+        if not bid:
+            raise RuntimeError("Cloud Build did not return a build id")
+        # Poll the regional Build resource directly (global `operations/...` 404s for regional builds).
+        deadline = time.monotonic() + 1500
+        delay = 2.0
+        result = meta_build
+        while result.get("status") in (None, "", "STATUS_UNKNOWN", "PENDING", "QUEUED", "WORKING"):
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"build {bid} timed out")
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.4, 8.0)
+            result = await self._call("GET", f"{BUILD}/{self.parent}/builds/{bid}") or {}
+        status = result.get("status") or "UNKNOWN"
         if status != "SUCCESS":
-            bid = str(result.get("id") or meta_build.get("id") or "unknown")
             tail = await self._safe_build_log_tail(bid)
-            msg = (done.get("error") or {}).get("message") or f"build {bid} finished with status {status}"
+            msg = result.get("statusDetail") or f"build {bid} finished with status {status}"
             raise BuildFailedError(bid, tail or [str(msg)])
         for img in (result.get("results") or {}).get("images", []):
             if img.get("name") == tag and str(img.get("digest", "")).startswith("sha256:"):
