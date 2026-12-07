@@ -17,9 +17,9 @@
 ## The 6 rules
 
 1. ★ **Shallow health probe (`GET /_vibe/alive`).** Return 200 from memory with zero SQL, and never run `setInterval` / cron "keep-alive" queries. Idle databases auto-pause to \$0; SQL probes keep them awake forever.
-2. **One `DATABASE_URL` pool (`min=0, max=10`, `connect_timeout>=35s`) + cold-wake UX.** Run local dev with `npx @electric-sql/pglite-socket --db=./data/pgdata --run "<dev cmd>" --include-database-url` so Node (`pg`) and Python (`psycopg` / `asyncpg`) use the exact same driver locally and in cloud mode. Serve the HTML shell immediately, coalesce concurrent wake calls (`wakeUpSingleflight`), and show a brief "waking up…" state if the first API call waits a few seconds for the database to resume.
-3. ★ **Verified company identity + transaction-local RLS context.** In cloud mode read `X-Goog-Authenticated-User-Email` (strip `accounts.google.com:` and reject with HTTP 401 if empty; optionally verify `X-Goog-IAP-JWT-Assertion`). Never trust `X-User-Email`, `X-Forwarded-User`, query params, or bodies. Wrap every DB request in a transaction whose first statement is `SELECT set_config('app.iap_user_email', $1, true)` (`true` = transaction-local; `false` leaks identity across pooled connections).
-4. ★ **Schema in `migrations/NNNN_*.sql`, zero DDL at runtime.** The runtime role has `SELECT/INSERT/UPDATE/DELETE` only (`statement_timeout=30s`, `idle_in_transaction_session_timeout=15s`). Apply `migrations/*.sql` on startup **only** when `VIBE_MODE !== 'cloud'` (because local `pglite-server` boots empty); never run `CREATE TABLE IF NOT EXISTS`, `prisma migrate deploy`, `drizzle-kit push`, or `create_all()` in cloud mode. Never `DROP TABLE/COLUMN` or `TRUNCATE` (move retired tables to `_vibe_recycle_bin`, rename retired columns to `_deprecated_<name>`).
+2. **One `DATABASE_URL` pool (`min=0, max=10`, `connect_timeout>=35s`) + cold-wake UX.** Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` as `devDependencies` and run local dev with `mkdir -p ./data && npx pglite-server --db=./data/pgdata -m 10 --run "<dev cmd>" --include-database-url` so Node (`pg`) and Python (`psycopg` / `asyncpg`) use the exact same driver locally and in cloud mode (`-m 10` avoids PGlite's default single-connection cap). Serve the HTML shell immediately, coalesce concurrent wake calls (`wakeUpSingleflight`), and show a brief "waking up…" state if the first API call waits a few seconds for the database to resume.
+3. ★ **Verified company identity + transaction-local RLS context.** In cloud mode read `X-Goog-Authenticated-User-Email` (strip `accounts.google.com:` and reject with HTTP 401 if empty; Cloud Run `--iap` already validates the user before forwarding, and you can optionally verify `X-Goog-IAP-JWT-Assertion`). Never trust `X-User-Email`, `X-Forwarded-User`, query params, or bodies. Wrap every DB request in a transaction whose first statement is `SELECT set_config('app.iap_user_email', $1, true)` (`true` = transaction-local; `false` leaks identity across pooled connections). Note: locally PGlite runs as superuser without auto-RLS, so add `WHERE owner_email = current_setting('app.iap_user_email', true)` if you test multi-user isolation locally.
+4. ★ **Schema in `migrations/NNNN_*.sql`, zero DDL at runtime.** The runtime role has `SELECT/INSERT/UPDATE/DELETE` only (`statement_timeout=30s`, `idle_in_transaction_session_timeout=15s`). Apply each new `migrations/*.sql` once on startup **only** when `VIBE_MODE !== 'cloud'` (track applied files locally because `--db=./data/pgdata` persists across restarts); never run `CREATE TABLE`, `prisma migrate deploy`, `drizzle-kit push`, or `create_all()` in cloud mode. Never `DROP TABLE/COLUMN` or `TRUNCATE` (move retired tables to `_vibe_recycle_bin`, rename retired columns to `_deprecated_<name>`).
 5. ★ **Files in `VIBE_UPLOADS_DIR` (or `$VIBE_STATE_FOLDER`), never in the DB.** Read and write user files with normal filesystem calls under `process.env.VIBE_UPLOADS_DIR ?? "./data/uploads"`, and track ownership in a table row so RLS gates every download route. ★ Never mount `VIBE_UPLOADS_DIR` as a static web directory (`express.static` / `StaticFiles` bypasses per-user RLS!), never store `BYTEA` or base64 data URIs in PostgreSQL, never expose `allUsers` / `make_public()`, and **never open SQLite or PGlite on `VIBE_UPLOADS_DIR`** (Cloud Storage FUSE has no POSIX file locks).
 6. **Buildpack-ready entrypoint (no `Dockerfile` required).**
    - **Node.js:** `package.json` at bundle root with `"scripts": {"start": "node server.js"}` (if TypeScript/Vite, include a `"build"` script).
@@ -61,12 +61,16 @@ export function currentUser(req: { headers: Record<string, string | undefined> }
   return email;
 }
 
-// Run once at startup: applies migrations/*.sql locally (pglite-server starts empty), no-op in cloud.
+// Run once at startup: applies each new migrations/*.sql once locally, no-op in cloud.
 import fs from "node:fs";
 export async function initLocalDb() {
   if (process.env.VIBE_MODE === "cloud" || !fs.existsSync("migrations")) return;
+  await pool.query("CREATE TABLE IF NOT EXISTS _vibe_local_migrations (filename text primary key)");
+  const done = new Set((await pool.query("SELECT filename FROM _vibe_local_migrations")).rows.map((r) => r.filename));
   for (const f of fs.readdirSync("migrations").filter((n) => n.endsWith(".sql")).sort()) {
+    if (done.has(f)) continue;
     await pool.query(fs.readFileSync(`migrations/${f}`, "utf8"));
+    await pool.query("INSERT INTO _vibe_local_migrations (filename) VALUES ($1)", [f]);
   }
 }
 

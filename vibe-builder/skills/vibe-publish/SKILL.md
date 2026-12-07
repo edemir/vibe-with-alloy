@@ -23,7 +23,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    - No `COMMIT`/`ROLLBACK`, role changes, `DROP TABLE/COLUMN`, `TRUNCATE`, or `BYTEA`/base64 blobs.
 3. **Check the 6-item runtime contract (`references/runtime_contract.md`).**
    - Listen on `0.0.0.0:$PORT` (`8080`).
-   - Connect via `DATABASE_URL` with pool `min=0, max=10`, `connect_timeout>=35` (locally, `pglite-server --db=./data/pgdata --run "<dev>" --include-database-url` lets Node and Python use the exact same driver).
+   - Connect via `DATABASE_URL` with pool `min=0, max=10`, `connect_timeout>=35` (locally, `mkdir -p ./data && pglite-server --db=./data/pgdata -m 10 --run "<dev>" --include-database-url` lets Node and Python use the exact same driver).
    - `GET /_vibe/alive` returns 200 from memory with zero SQL; no timer/cron SQL pingers.
    - Every DB request runs in a transaction starting with `SELECT set_config('app.iap_user_email', $1, true)` from `X-Goog-Authenticated-User-Email` (`VIBE_LOCAL_USER` locally).
    - Read/write uploaded files in `VIBE_UPLOADS_DIR` (`./data/uploads` locally; private mounted folder `/data/uploads` in cloud — never put SQLite/PGlite on `VIBE_UPLOADS_DIR`).
@@ -33,17 +33,17 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    COPYFILE_DISABLE=1 tar czf /tmp/app.tgz --exclude-vcs --exclude=node_modules --exclude=.venv --exclude=data --exclude='.env*' .
    T=$(gcloud auth print-identity-token)
    curl -sN -H "Authorization: Bearer $T" -F bundle=@/tmp/app.tgz -F app="Team Tracker" -F dry_run=true "$PUB/v1/publish" \
-     | tee /tmp/publish.ndjson | jq --unbuffered -r '.message // .error // empty'
+     | tee /tmp/publish.ndjson | jq --unbuffered -r '.message // .error // .detail.error // .detail // empty'
    ```
    -*(For bundles 30–50 MB, `POST /v1/uploads` → `PUT` to `upload_url` → JSON `POST /v1/publish` with `upload_id`.)*
    - Friendly names (`"Team Tracker"`) are normalized automatically (`team-tracker`).
    - Read `/tmp/publish.ndjson` for structured details (`tables`, `notes`, `url`, `details`) — never dump raw JSON or internal step names to the user. If any table is `shared`, confirm with the user that all app users should see those rows.
    - On `status: "error"` (HTTP 422), read `details` in `/tmp/publish.ndjson` — it includes policy violations, SQL errors, or the **build / startup log tail** — fix the code, repackage, and re-run dry-run.
-   - After `dry_run_ok`, tell the user briefly you're starting the publish (~1–2 minutes), mint a fresh `T`, and run the same `POST /v1/publish` without `dry_run=true` (piped through `tee /tmp/publish.ndjson | jq --unbuffered -r '.message // .error // empty'` so the user sees live plain-English progress of each stage).
+   - After `dry_run_ok`, tell the user briefly you're starting the publish (~1–2 minutes), mint a fresh `T`, and run the same `POST /v1/publish` without `dry_run=true` (piped through `tee /tmp/publish.ndjson | jq --unbuffered -r '.message // .error // .detail.error // .detail // empty'` so the user sees live plain-English progress of each stage).
 5. **Report, share, and debug:**
    - Share the live URL and note: *"Company sign-in can take about a minute to activate — open it in the browser signed into your `@<company>` account."*
-   - Share on request: `-F share=team` or `POST $PUB/v1/apps/<app>/share -d '{"share":"user:bob@<domain>"}'`.
-   - Live logs: `GET $PUB/v1/apps/<app>/logs?since_minutes=15` (owner-only).
+   - Share on request (additive): `-F share=team` during publish, or `curl -sf -H "Authorization: Bearer $T" -H "Content-Type: application/json" -d '{"share":"team"}' "$PUB/v1/apps/<app>/share"` (or `"user:bob@<domain>"`).
+   - Live logs: `GET $PUB/v1/apps/<app>/logs?since_minutes=15` (owner-only; summarize app errors in plain language, skipping platform startup lines).
    - List / inspect / unpublish: `GET /v1/apps`, `GET /v1/apps/<app>`, `POST /v1/apps/<app>/unpublish` (keeps the database and files intact).
 
 > Composes with **`alloydb-ai-data`** when the app needs semantic/hybrid search, Gemini in SQL, Context Sets, forecasting, or media lineage (Vertex AI works via default runtime credentials with no API key).
