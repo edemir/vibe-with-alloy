@@ -38,8 +38,18 @@ export const pool = new pg.Pool({
   connectionTimeoutMillis: 35_000,
 });
 
+const WAKE_ERRS = new Set(["57P03", "ECONNREFUSED", "ECONNRESET", "ETIMEDOUT"]);
+async function connectWithWakeRetry(): Promise<pg.PoolClient> {
+  for (let i = 0; ; i++) {
+    try { return await pool.connect(); } catch (e: any) {
+      if (i >= 3 || !WAKE_ERRS.has(e?.code)) throw e;
+      await new Promise((r) => setTimeout(r, 2000 * (i + 1)));
+    }
+  }
+}
+
 export async function withUser<T>(email: string, fn: (c: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await pool.connect();
+  const client = await connectWithWakeRetry();
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.iap_user_email', $1, true)", [email]);
