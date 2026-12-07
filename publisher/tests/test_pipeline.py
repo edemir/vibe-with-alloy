@@ -297,6 +297,22 @@ class PipelineTests(unittest.TestCase):
         self.assertLess(ordered.index("questions"), ordered.index("answers"))
         self.assertEqual(set(ordered), {"answers", "categories", "questions", "quizzes"})
 
+    def test_quota_exceeded_surfaces_http_429(self):
+        from vibe_publisher.cloud import QuotaExceededError
+
+        cloud, who = FakeCloud(), caller()
+
+        async def quota_fail(_rid: str, _labels: dict):
+            raise QuotaExceededError("Quota limit 'ClustersPerProjectPerRegion' exceeded. Limit: 5")
+
+        cloud.create_cluster = quota_fail  # type: ignore[method-assign]
+        events = run(cloud, who)
+        self.assertEqual(events[-1]["status"], "error")
+        self.assertEqual(events[-1]["http_status"], 429)
+        self.assertIn("capacity limit", events[-1]["error"])
+        self.assertNotIn("safe to retry", events[-1]["error"])
+        self.assertTrue(any("ClustersPerProjectPerRegion" in d for d in events[-1]["details"]))
+
 
 if __name__ == "__main__":
     unittest.main()

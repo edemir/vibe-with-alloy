@@ -74,7 +74,7 @@ Seed line: `{"doc": {"title": "Kickoff", "due_on": "2026-12-10", "tags": ["q1"]}
 - One JSON object per line. Keys must be existing column names (`^[a-z_][a-z0-9_]*$`). Missing keys take column defaults.
 - Rows are inserted **as the publishing user with RLS on**: omit `owner_email` (the default fills it) and identity columns.
 - Each table imports **once**. Later publishes skip it, so an accidental re-publish never duplicates rows.
-- Multi-table seeds with foreign keys are automatically imported in parent-before-child order.
+- Multi-table seeds with foreign keys are automatically imported in parent-before-child order (for child rows, either use natural text/UUID primary keys on the parent table or reference sequential identity IDs starting at `1` on an empty table).
 - Warn the user before seeding personal or customer data. Default to schema-only.
 - The table must already exist in a migration, or the publish fails with a clear error.
 

@@ -21,7 +21,7 @@ from urllib.parse import quote, urlparse
 
 import yaml
 
-from .cloud import AlreadyExistsError, BuildFailedError, DeployFailedError, Statement
+from .cloud import AlreadyExistsError, BuildFailedError, DeployFailedError, QuotaExceededError, Statement
 from .lint import CANONICAL_NAME_RE
 from .settings import Settings
 from .uploads import MAX_COMPRESSED_BYTES
@@ -127,6 +127,13 @@ class GcpCloud:
             return None
         if resp.status_code == 409:
             raise AlreadyExistsError(url)
+        if resp.status_code == 429:
+            msg = ""
+            try:
+                msg = str((resp.json().get("error") or {}).get("message") or "")
+            except Exception:  # noqa: BLE001
+                pass
+            raise QuotaExceededError(msg or "GCP quota limit exceeded (HTTP 429)")
         if resp.status_code >= 400:
             raise CloudApiError(method, url, resp.status_code, resp.text)
         return resp.json() if resp.content else {}

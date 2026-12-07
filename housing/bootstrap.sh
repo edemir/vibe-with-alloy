@@ -116,4 +116,6 @@ Builders install it alongside vibe-builder with:
   agy plugin install <path-to>/vibe-builder
   agy plugin install $plugin_dir
 (Keep $skill_name out of public repos: it contains your publisher URL and domain.)
+Note: new GCP projects default to 5 AlloyDB clusters per region (ClustersPerProjectPerRegion).
+Request a quota increase in Cloud Console -> IAM & Admin -> Quotas for teams publishing >5 apps.
 EOF

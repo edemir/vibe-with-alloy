@@ -28,7 +28,7 @@ import time
 from typing import Any, AsyncIterator, Callable, Sequence
 
 from . import lint, naming, uploads
-from .cloud import AlreadyExistsError, BuildFailedError, Cloud, DeployFailedError, Statement
+from .cloud import AlreadyExistsError, BuildFailedError, Cloud, DeployFailedError, QuotaExceededError, Statement
 from .identity import Caller
 from .render import ASSETS, ManifestPolicyError, render_manifest
 from .settings import Settings
@@ -232,6 +232,14 @@ class Publisher:
         except PublishError as exc:
             yield {"status": "error", "step": current, "http_status": exc.http_status,
                    "error": str(exc), "details": exc.details}
+        except QuotaExceededError as exc:
+            yield {"status": "error", "step": current, "http_status": 429,
+                   "error": (
+                       "This workspace has reached its database capacity limit. "
+                       "Ask your platform admin to raise the regional AlloyDB cluster quota "
+                       "or clean up unused apps."
+                   ),
+                   "details": [str(exc)]}
         except uploads.UploadError as exc:
             yield {"status": "error", "step": current, "http_status": 400, "error": str(exc), "details": []}
         except ManifestPolicyError as exc:

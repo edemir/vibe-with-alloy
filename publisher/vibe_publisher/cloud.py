@@ -20,6 +20,10 @@ class AlreadyExistsError(Exception):
     """Raised by create_* calls when the resource already exists."""
 
 
+class QuotaExceededError(Exception):
+    """Raised when a GCP API rejects a request with HTTP 429 / RESOURCE_EXHAUSTED."""
+
+
 class BuildFailedError(Exception):
     """The tenant's source failed to build. `log_tail` is shown to the owner so their agent can fix it."""
 
