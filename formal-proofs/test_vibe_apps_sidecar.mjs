@@ -135,7 +135,14 @@ test('publisher client retries once on 401 and calls share/logs/unpublish endpoi
       return new Response(JSON.stringify({ app: 'team-kanban', shared_with: 'group:team@demir.altostrat.com' }), { status: 200 });
     }
     if (url.includes('/v1/apps/team-kanban/logs?since_minutes=60')) {
-      return new Response(JSON.stringify({ app: 'team-kanban', since_minutes: 60, lines: ['INFO ready'] }), { status: 200 });
+      return new Response(JSON.stringify({
+        app: 'team-kanban',
+        since_minutes: 60,
+        lines: [
+          { time: '2026-12-07T21:55:12.123Z', severity: 'INFO', text: 'Listening on :8080' },
+          { time: '2026-12-07T21:55:14.456Z', severity: 'DEFAULT', text: 'GET / 200' },
+        ],
+      }), { status: 200 });
     }
     if (url.endsWith('/v1/apps/team-kanban/unpublish')) {
       return new Response(JSON.stringify({ app: 'team-kanban', unpublished: true }), { status: 200 });
@@ -154,7 +161,7 @@ test('publisher client retries once on 401 and calls share/logs/unpublish endpoi
   assert.equal(shared.shared_with, 'group:team@demir.altostrat.com');
 
   const logs = await client.getLogs('team-kanban', 60);
-  assert.deepEqual(logs.lines, ['INFO ready']);
+  assert.deepEqual(logs.lines, ['21:55:12 INFO Listening on :8080', '21:55:14 GET / 200']);
 
   const stopped = await client.unpublishApp('team-kanban');
   assert.equal(stopped.unpublished, true);

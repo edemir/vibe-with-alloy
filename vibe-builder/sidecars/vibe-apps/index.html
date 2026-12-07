@@ -612,8 +612,22 @@
       renderApps();
     }
 
+    function formatLogLine(item) {
+      if (typeof item === 'string') return item;
+      if (!item || typeof item !== 'object') return String(item ?? '');
+      const rawTime = typeof item.time === 'string' ? item.time : '';
+      const m = rawTime.match(/T(\d{2}:\d{2}:\d{2})/);
+      const ts = m ? m[1] : rawTime;
+      const sev = typeof item.severity === 'string' && item.severity && item.severity !== 'DEFAULT'
+        ? item.severity
+        : '';
+      const text = typeof item.text === 'string' ? item.text : JSON.stringify(item);
+      return [ts, sev, text].filter(Boolean).join(' ');
+    }
+
     function renderLogsDrawer(app) {
       const entry = state.logsCache[app.app] || { sinceMinutes: 15, lines: [], loading: false, error: '' };
+      const formattedLines = entry.lines.map(formatLogLine);
       const rangeSelect = el('select', {
         class: 'btn btn-sm',
         onchange: (e) => fetchLogs(app.app, Number(e.target.value)),
@@ -630,7 +644,7 @@
       const askBtn = el('button', {
         class: 'btn btn-sm',
         onclick: () => {
-          const tail = entry.lines.slice(-25).join('\n');
+          const tail = formattedLines.slice(-25).join('\n');
           const prompt = tail
             ? `Inspect these recent logs from my published app "${app.app}" and help debug any issues:\n\n\`\`\`\n${tail}\n\`\`\``
             : `Check recent logs for my published app "${app.app}" using vibe-publish.`;
@@ -642,9 +656,9 @@
         ? el('div', { class: 'hint' }, 'Loading logs…')
         : entry.error
           ? el('div', { class: 'hint', style: 'color:var(--danger)' }, entry.error)
-          : entry.lines.length === 0
+          : formattedLines.length === 0
             ? el('div', { class: 'hint' }, 'No recent log lines in this window.')
-            : el('pre', { class: 'logs-pre' }, entry.lines.join('\n'));
+            : el('pre', { class: 'logs-pre' }, formattedLines.join('\n'));
 
       return el('div', { class: 'drawer' },
         el('div', { class: 'row', style: 'justify-content:space-between' },

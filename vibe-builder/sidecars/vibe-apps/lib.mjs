@@ -22,6 +22,19 @@ const execFileAsync = promisify(execFile);
 const APP_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 const TOKEN_TTL_MS = 30_000;
 
+export function formatLogEntry(entry) {
+  if (typeof entry === 'string') return entry;
+  if (!entry || typeof entry !== 'object') return String(entry ?? '');
+  const rawTime = typeof entry.time === 'string' ? entry.time : '';
+  const timeMatch = rawTime.match(/T(\d{2}:\d{2}:\d{2})/);
+  const ts = timeMatch ? timeMatch[1] : rawTime;
+  const sev = typeof entry.severity === 'string' && entry.severity && entry.severity !== 'DEFAULT'
+    ? entry.severity
+    : '';
+  const text = typeof entry.text === 'string' ? entry.text : JSON.stringify(entry);
+  return [ts, sev, text].filter(Boolean).join(' ');
+}
+
 export function getDataDir(env = process.env) {
   if (env.ANTIGRAVITY_EXECUTABLE_DATA_DIR) {
     return env.ANTIGRAVITY_EXECUTABLE_DATA_DIR;
@@ -373,7 +386,8 @@ export function createPublisherClient({
       'GET',
       `/v1/apps/${encodeURIComponent(slug)}/logs?since_minutes=${mins}&limit=150`,
     );
-    return { ok: true, ...result };
+    const rawLines = Array.isArray(result?.lines) ? result.lines : [];
+    return { ok: true, ...result, lines: rawLines.map(formatLogEntry) };
   }
 
   async function unpublishApp(app) {
