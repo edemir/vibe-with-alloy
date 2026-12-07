@@ -52,6 +52,21 @@ PIPELINE_STEPS: tuple[str, ...] = (
 )
 READ_ONLY_STEPS: frozenset[str] = frozenset({"check_upload", "extract_bundle", "lint_bundle"})
 DRY_RUN_LAST_STEP = "lint_bundle"
+STEP_MESSAGES: dict[str, str] = {
+    "check_upload": "Checking your app bundle...",
+    "extract_bundle": "Unpacking your app files...",
+    "lint_bundle": "Running safety and database checks...",
+    "claim_ownership": "Preparing your team database...",
+    "ensure_runtime_identity": "Setting up app permissions...",
+    "ensure_state_folder": "Preparing private file storage...",
+    "build_image": "Building your app...",
+    "apply_platform_sql": "Configuring your team database...",
+    "apply_migrations": "Applying your database schema...",
+    "import_seed": "Importing starter data...",
+    "render_manifest": "Preparing your app configuration...",
+    "deploy": "Launching your app...",
+    "grant_access": "Turning on company sign-in...",
+}
 
 ACCESS_ROLES: tuple[str, ...] = ("roles/iap.httpsResourceAccessor",)
 RUNTIME_PROJECT_ROLES: tuple[str, ...] = (
@@ -186,14 +201,17 @@ class Publisher:
                 ctx = _Ctx(caller=caller, req=req, names=names, workdir=Path(tmp))
                 for step in PIPELINE_STEPS:
                     current = step
-                    yield _event(step, "start")
+                    msg = STEP_MESSAGES[step]
+                    yield _event(step, "start", message=msg)
                     started = time.monotonic()
                     task = asyncio.create_task(getattr(self, f"_step_{step}")(ctx))
                     try:
                         while not task.done():
                             done, _ = await asyncio.wait({task}, timeout=30.0)
                             if not done:
-                                yield _event(step, "waiting", elapsed_s=int(time.monotonic() - started))
+                                elapsed = int(time.monotonic() - started)
+                                still = f"Still {msg[0].lower()}{msg[1:]} ({elapsed}s)"
+                                yield _event(step, "waiting", elapsed_s=elapsed, message=still)
                         result = task.result()
                     except BaseException:
                         if not task.done():
@@ -202,14 +220,15 @@ class Publisher:
                     yield _event(step, "ok", **(result or {}))
                     if req.dry_run and step == DRY_RUN_LAST_STEP:
                         yield {"status": "dry_run_ok", "app": names.app_slug,
-                               "resource": names.resource_id, "notes": ctx.notes}
+                               "resource": names.resource_id, "notes": ctx.notes,
+                               "message": "Pre-publish checks passed."}
                         return
                 try:
                     await self.cloud.delete_object(ctx.staging_object)
                 except Exception:  # noqa: BLE001 - lifecycle rule deletes it within a day anyway
                     ctx.notes.append("staging upload will be removed by the bucket lifecycle rule")
                 yield {"status": "done", "app": names.app_slug, "resource": names.resource_id,
-                       "url": ctx.url, "notes": ctx.notes}
+                       "url": ctx.url, "notes": ctx.notes, "message": "Your app is live!"}
         except PublishError as exc:
             yield {"status": "error", "step": current, "http_status": exc.http_status,
                    "error": str(exc), "details": exc.details}

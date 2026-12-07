@@ -32,13 +32,14 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    ```bash
    COPYFILE_DISABLE=1 tar czf /tmp/app.tgz --exclude-vcs --exclude=node_modules --exclude=.venv --exclude=data --exclude='.env*' .
    T=$(gcloud auth print-identity-token)
-   curl -sN -H "Authorization: Bearer $T" -F bundle=@/tmp/app.tgz -F app="Team Tracker" -F dry_run=true "$PUB/v1/publish"
+   curl -sN -H "Authorization: Bearer $T" -F bundle=@/tmp/app.tgz -F app="Team Tracker" -F dry_run=true "$PUB/v1/publish" \
+     | tee /tmp/publish.ndjson | jq --unbuffered -r '.message // .error // empty'
    ```
    -*(For bundles 30–50 MB, `POST /v1/uploads` → `PUT` to `upload_url` → JSON `POST /v1/publish` with `upload_id`.)*
    - Friendly names (`"Team Tracker"`) are normalized automatically (`team-tracker`).
-   - Inspect the `dry_run_ok` event's `tables` map (`private` vs `shared`) and `notes`; if any table is `shared`, confirm with the user that all app users should see those rows.
-   - On `status: "error"` (HTTP 422), read `details` — it includes policy violations, SQL errors, or the **Cloud Build / container startup log tail** — fix the code, repackage, and re-run dry-run.
-   - After `dry_run_ok`, mint a fresh `T` and run the same `POST /v1/publish` without `dry_run=true` (typically ~1–1.5 minutes).
+   - Read `/tmp/publish.ndjson` for structured details (`tables`, `notes`, `url`, `details`) — never dump raw JSON or internal step names to the user. If any table is `shared`, confirm with the user that all app users should see those rows.
+   - On `status: "error"` (HTTP 422), read `details` in `/tmp/publish.ndjson` — it includes policy violations, SQL errors, or the **build / startup log tail** — fix the code, repackage, and re-run dry-run.
+   - After `dry_run_ok`, tell the user briefly you're starting the publish (~1–2 minutes), mint a fresh `T`, and run the same `POST /v1/publish` without `dry_run=true` (piped through `tee /tmp/publish.ndjson | jq --unbuffered -r '.message // .error // empty'` so the user sees live plain-English progress of each stage).
 5. **Report, share, and debug:**
    - Share the live URL and note: *"Company sign-in can take about a minute to activate — open it in the browser signed into your `@<company>` account."*
    - Share on request: `-F share=team` or `POST $PUB/v1/apps/<app>/share -d '{"share":"user:bob@<domain>"}'`.

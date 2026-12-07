@@ -35,17 +35,26 @@ def names(who: Caller, app: str = "team-tracker") -> naming.AppNames:
 
 class PipelineTests(unittest.TestCase):
     def test_step_order_and_contract(self):
+        from vibe_publisher.pipeline import STEP_MESSAGES
+
         self.assertEqual(PIPELINE_STEPS.index(DRY_RUN_LAST_STEP), len(READ_ONLY_STEPS) - 1)
         self.assertLess(PIPELINE_STEPS.index("lint_bundle"), PIPELINE_STEPS.index("claim_ownership"))
         self.assertEqual(set(PIPELINE_STEPS[:3]), READ_ONLY_STEPS)
         self.assertEqual(ACCESS_ROLES, ("roles/iap.httpsResourceAccessor",))
+        self.assertEqual(set(STEP_MESSAGES), set(PIPELINE_STEPS))
+        jargon = ("alloydb", "iap", "psc", "gcsfuse", "knative", "buildpack", "service account")
+        for msg in STEP_MESSAGES.values():
+            self.assertTrue(msg.strip())
+            self.assertFalse(any(j in msg.lower() for j in jargon), msg)
 
     def test_happy_path(self):
         cloud, who = FakeCloud(), caller()
         events = run(cloud, who, share="team")
         self.assertEqual(events[-1]["status"], "done", events[-1])
-        started = [e["step"] for e in events if e.get("status") == "start"]
-        self.assertEqual(tuple(started), PIPELINE_STEPS)
+        self.assertTrue(events[-1].get("message"))
+        started = [e for e in events if e.get("status") == "start"]
+        self.assertEqual(tuple(e["step"] for e in started), PIPELINE_STEPS)
+        self.assertTrue(all(e.get("message") for e in started))
         n = names(who)
         self.assertEqual(cloud.clusters[n.resource_id]["labels"]["vibe_owner_id"], who.owner_label)
         self.assertEqual(cloud.services[n.resource_id]["labels"]["vibe_owner_id"], who.owner_label)
