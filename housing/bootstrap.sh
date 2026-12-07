@@ -45,8 +45,17 @@ gcloud auth application-default print-access-token >/dev/null 2>&1 ||
 
 tf init -input=false >/dev/null
 
-# Reuse the deployed image so re-running never tears the publisher down.
+# Ensure core bootstrap APIs are enabled on brand-new projects (user_project_override requires them).
+cfg_project="$(sed -n 's/^[[:space:]]*project_id[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$TF_DIR/terraform.tfvars" | head -n1)"
+if [[ -n "$cfg_project" ]]; then
+  gcloud services enable serviceusage.googleapis.com cloudresourcemanager.googleapis.com --project="$cfg_project" --quiet >/dev/null
+  gcloud auth application-default set-quota-project "$cfg_project" --quiet >/dev/null 2>&1 || true
+fi
+
+# Reuse the deployed image so re-running never tears the publisher down (ignore Terraform's
+# stdout warning when no state file exists yet).
 current_image="$(tf output -raw publisher_image 2>/dev/null || true)"
+[[ "$current_image" =~ @sha256:[0-9a-f]{64}$ ]] || current_image=""
 
 if ((PLAN_ONLY)); then
   tf plan -input=false -var "publisher_image=$current_image"
@@ -62,12 +71,14 @@ if ((SKIP_BUILD == 0)); then
   repo="$(tf output -raw publisher_repo)"
   project="$(tf output -raw housing_project_id)"
   region="$(tf output -raw region)"
-  tag="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || date +%Y%m%d%H%M%S)"
+  tag="$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo dev)-$(date +%Y%m%d%H%M%S)"
 
   if command -v docker >/dev/null; then
-    gcloud auth configure-docker "${repo%%/*}" --quiet >/dev/null
+    dcfg="$(mktemp -d)"
+    trap 'rm -rf "$dcfg"' EXIT
+    gcloud auth print-access-token | DOCKER_CONFIG="$dcfg" docker login -u oauth2accesstoken --password-stdin "https://${repo%%/*}" >/dev/null
     docker build --platform linux/amd64 -t "$repo:$tag" "$PUBLISHER_DIR"
-    docker push "$repo:$tag" >/dev/null
+    DOCKER_CONFIG="$dcfg" docker push "$repo:$tag" >/dev/null
     image="$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$repo:$tag" | grep -m1 "^$repo@" || true)"
   else
     gcloud builds submit "$PUBLISHER_DIR" --project "$project" --region "$region" --tag "$repo:$tag"

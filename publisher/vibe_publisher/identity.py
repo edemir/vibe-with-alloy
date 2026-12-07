@@ -75,9 +75,9 @@ def select_token(headers: HeaderInput) -> str:
             raise AuthError(f"duplicate {name} headers are not allowed")
         if values:
             value = values[0].strip()
-            if not value.startswith("Bearer ") or len(value) <= len("Bearer "):
+            if value[:7].lower() != "bearer " or len(value[7:].strip()) == 0:
                 raise AuthError(f"{name} must carry a Bearer ID token")
-            return value[len("Bearer "):].strip()
+            return value[7:].strip()
     raise AuthError("missing ID token")
 
 

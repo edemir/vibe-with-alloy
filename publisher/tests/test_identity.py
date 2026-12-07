@@ -12,10 +12,11 @@ def bearer(tok: str) -> str:
 
 
 class IdentityTests(unittest.TestCase):
-    def test_valid_user_token(self):
-        c = caller_from_headers({"Authorization": bearer(make_token())}, **KW)
-        self.assertEqual(c.email, "alice@acme.com")
-        self.assertRegex(c.owner_label, r"^[0-9a-f]{32}$")
+    def test_valid_user_token_including_gfe_lowercase_bearer(self):
+        for prefix in ("Bearer", "bearer", "BEARER"):
+            c = caller_from_headers({"Authorization": f"{prefix} {make_token()}"}, **KW)
+            self.assertEqual(c.email, "alice@acme.com")
+            self.assertRegex(c.owner_label, r"^[0-9a-f]{32}$")
 
     def test_dual_header_reads_only_x_serverless(self):
         # Cloud Run validated X-Serverless-Authorization (attacker's own token); Authorization is a forgery.

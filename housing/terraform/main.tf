@@ -232,11 +232,13 @@ data "google_project" "housing" {
 resource "google_service_account" "vibe_publisher" {
   account_id   = "sa-vibe-publisher"
   display_name = "Vibe Publisher (server-side provisioning & deploy)"
+  depends_on   = [google_project_service.apis]
 }
 
 resource "google_service_account" "vibe_builder" {
   account_id   = "sa-vibe-builder"
   display_name = "Vibe Cloud Build Image Builder (no storage access)"
+  depends_on   = [google_project_service.apis]
 }
 
 # The default compute SA holds Editor by default; strip it so it is never an escalation path (Z3 T15).
