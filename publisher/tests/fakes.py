@@ -100,6 +100,7 @@ class FakeCloud:
         self.owner_member: dict[str, bool] = {}
         self.publish_locks: dict[str, str] = {}
         self.iap: dict[str, list[tuple[str, str]]] = {}
+        self.runtime_roles: dict[str, set[str]] = {}
         self.rows: dict[tuple[str, str], int] = {}
         self.fail_tenant_sql = False
         self.fail_build_logs: list[str] | None = None
@@ -222,8 +223,12 @@ class FakeCloud:
     async def allow_publisher_on_service_account(self, sa_email: str) -> None:
         self._rec("allow_publisher_on_service_account", sa_email=sa_email)
 
-    async def grant_runtime_project_roles(self, sa_email: str, roles: Sequence[str]) -> None:
+    async def grant_runtime_project_roles(self, sa_email: str, roles: Sequence[str]) -> bool:
         self._rec("grant_runtime_project_roles", sa_email=sa_email, roles=list(roles))
+        cur = self.runtime_roles.setdefault(sa_email, set())
+        before = len(cur)
+        cur.update(roles)
+        return len(cur) > before
 
     async def ensure_managed_folder(self, prefix: str, *, member: str, role: str) -> None:
         self._rec("ensure_managed_folder", prefix=prefix, member=member, role=role)
@@ -271,6 +276,12 @@ class FakeCloud:
     async def wait_iap_edge_ready(self, url: str, *, timeout_s: float = 30.0) -> bool:
         self._rec("wait_iap_edge_ready", url=url, timeout_s=timeout_s)
         return True
+
+    async def wait_runtime_db_ready(
+        self, resource_id: str, *, runtime_sa_email: str, db_role: str, timeout_s: float = 300.0
+    ) -> None:
+        self._rec("wait_runtime_db_ready", resource_id=resource_id, runtime_sa_email=runtime_sa_email,
+                  db_role=db_role, timeout_s=timeout_s)
 
     async def list_services(self, owner_label: str) -> list[dict]:
         self._rec("list_services", owner_label=owner_label)

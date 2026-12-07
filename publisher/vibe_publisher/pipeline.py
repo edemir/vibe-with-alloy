@@ -65,7 +65,7 @@ STEP_MESSAGES: dict[str, str] = {
     "import_seed": "Importing starter data...",
     "render_manifest": "Preparing your app configuration...",
     "deploy": "Launching your app...",
-    "grant_access": "Turning on company sign-in...",
+    "grant_access": "Activating company sign-in and database access...",
 }
 
 ACCESS_ROLES: tuple[str, ...] = ("roles/iap.httpsResourceAccessor",)
@@ -135,6 +135,7 @@ class _Ctx:
     manifest: str = ""
     url: str = ""
     iap_granted_at: float | None = None
+    runtime_iam_changed: bool = False
     notes: list[str] = field(default_factory=list)
 
 
@@ -325,7 +326,8 @@ class Publisher:
         if sa != n.runtime_sa_email:
             raise PublishError("unexpected runtime service account email")
         await self.cloud.allow_publisher_on_service_account(sa)
-        await self.cloud.grant_runtime_project_roles(sa, RUNTIME_PROJECT_ROLES)
+        if await self.cloud.grant_runtime_project_roles(sa, RUNTIME_PROJECT_ROLES):
+            ctx.runtime_iam_changed = True
         await self.cloud.ensure_db_users(
             n.resource_id, runtime_role=n.db_runtime_role,
             runtime_sa_email=n.runtime_sa_email, db_url_secret=n.db_url_secret,
@@ -592,16 +594,38 @@ class Publisher:
             for role in ACCESS_ROLES:
                 if await self.cloud.grant_iap_access(n.resource_id, member=member, role=role):
                     ctx.iap_granted_at = time.monotonic()
+
         waited_s = 0.0
-        if ctx.iap_granted_at is not None and ctx.url:
+        tasks: list[Any] = []
+
+        async def _wait_iap() -> None:
+            nonlocal waited_s
+            assert ctx.iap_granted_at is not None
             await self.cloud.wait_iap_edge_ready(ctx.url, timeout_s=30.0)
             remaining = self.settings.iap_propagation_wait_s - (time.monotonic() - ctx.iap_granted_at)
             if remaining > 0:
                 await asyncio.sleep(remaining)
                 waited_s = round(remaining, 1)
+
+        if ctx.iap_granted_at is not None and ctx.url:
+            tasks.append(_wait_iap())
+        if ctx.runtime_iam_changed:
+            tasks.append(
+                self.cloud.wait_runtime_db_ready(
+                    n.resource_id,
+                    runtime_sa_email=n.runtime_sa_email,
+                    db_role=n.db_runtime_role,
+                    timeout_s=300.0,
+                )
+            )
+        if tasks:
+            await asyncio.gather(*tasks)
+
         out: dict[str, Any] = {"shared_with": members}
         if waited_s > 0:
             out["iap_waited_s"] = waited_s
+        if ctx.runtime_iam_changed:
+            out["db_iam_verified"] = True
         return out
 
     # ------------------------------------------------------------------ app admin

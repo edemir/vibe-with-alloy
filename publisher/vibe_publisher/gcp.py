@@ -432,6 +432,61 @@ class GcpCloud:
             raise RuntimeError(f"runtime credential secret mismatch for {resource_id}")
         return await self._run_statements(resource_id, db_role, parsed.password, statements)
 
+    async def wait_runtime_db_ready(
+        self, resource_id: str, *, runtime_sa_email: str, db_role: str, timeout_s: float = 300.0
+    ) -> None:
+        """Verifies a freshly granted runtime SA passes AlloyDB's IAM check end-to-end.
+
+        Impersonates `runtime_sa_email` (using `sa-vibe-publisher`'s scoped TokenCreator grant)
+        and runs `SELECT 1` over PSC with `AsyncConnector` — exercising the exact same
+        `roles/alloydb.client` + `roles/serviceusage.serviceUsageConsumer` + server-side
+        AlloyDB Auth Proxy IAM check path that the Cloud Run sidecar uses.
+        """
+        from google.auth import impersonated_credentials
+        from google.cloud.alloydbconnector import AsyncConnector
+
+        expected_role = runtime_sa_email.split("@", 1)[0].replace("-", "_")
+        if db_role != expected_role or db_role == "postgres":
+            raise ValueError("runtime DB readiness check must use the app's non-superuser runtime DB role")
+        db_url = await self._read_secret(f"{resource_id}--db-url")
+        parsed = urlparse(db_url or "")
+        if parsed.username != db_role or not parsed.password:
+            raise RuntimeError(f"runtime credential secret mismatch for {resource_id}")
+
+        await self._ensure_psc_dns(resource_id)
+        uri = f"{self._cluster(resource_id)}/instances/primary"
+        deadline = time.monotonic() + max(1.0, timeout_s)
+        delay = 4.0
+        last_exc: Exception | None = None
+        while True:
+            imp_creds = impersonated_credentials.Credentials(
+                source_credentials=self.creds,
+                target_principal=runtime_sa_email,
+                target_scopes=["https://www.googleapis.com/auth/cloud-platform"],
+                lifetime=300,
+            )
+            async with AsyncConnector(
+                credentials=imp_creds, enable_iam_auth=False, ip_type="PSC", refresh_strategy="lazy"
+            ) as connector:
+                try:
+                    conn = await connector.connect(
+                        uri, "asyncpg", user=db_role, password=parsed.password, db="postgres"
+                    )
+                    try:
+                        await conn.fetchval("SELECT 1")
+                    finally:
+                        await conn.close()
+                    return
+                except Exception as exc:  # noqa: BLE001 - retry transient IAM/PSC propagation errors
+                    last_exc = exc
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(
+                            f"runtime service account {runtime_sa_email} could not connect to AlloyDB "
+                            f"after {int(timeout_s)}s: {exc}"
+                        ) from exc
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.25, 10.0)
+
     # ------------------------------------------------------------------ IAM & storage folders
     async def ensure_service_account(self, account_id: str, *, display_name: str, description: str) -> str:
         email = f"{account_id}@{self.s.project_id}.iam.gserviceaccount.com"
@@ -457,7 +512,7 @@ class GcpCloud:
             return _add_member(p, "roles/iam.serviceAccountTokenCreator", member) or changed
         await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy", mutate)
 
-    async def grant_runtime_project_roles(self, sa_email: str, roles: Sequence[str]) -> None:
+    async def grant_runtime_project_roles(self, sa_email: str, roles: Sequence[str]) -> bool:
         base = f"{CRM}/projects/{self.s.project_id}"
         member = f"serviceAccount:{sa_email}"
 
@@ -467,8 +522,10 @@ class GcpCloud:
             for role in roles:
                 changed = _add_member(p, role, member) or changed
             return changed
-        await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy", mutate,
-                                  get_body={"options": {"requestedPolicyVersion": 3}})
+        return await self._update_policy(
+            f"{base}:getIamPolicy", f"{base}:setIamPolicy", mutate,
+            get_body={"options": {"requestedPolicyVersion": 3}},
+        )
 
     async def ensure_managed_folder(self, prefix: str, *, member: str, role: str) -> None:
         base = f"{GCS}/b/{self.s.state_bucket}/managedFolders"
