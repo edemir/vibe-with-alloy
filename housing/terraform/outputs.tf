@@ -52,7 +52,7 @@ output "workgroup_skill_name" {
 }
 
 output "workgroup_skill_md" {
-  description = "SKILL.md for builders; bootstrap.sh writes it to ./<org_slug>-vibe-workgroup/SKILL.md."
+  description = "SKILL.md for builders; bootstrap.sh packages it into the ./<org_slug>-vibe-workgroup plugin."
   value = templatefile("${path.module}/workgroup_skill.md.tftpl", {
     org_slug              = var.org_slug
     company_domain        = var.allowed_email_domains[0]
@@ -61,5 +61,21 @@ output "workgroup_skill_md" {
     team_share            = var.team_share_principal == "" ? "disabled" : var.team_share_principal
     builders_group        = length(var.builder_principals) == 0 ? "builder_principals" : join(", ", var.builder_principals)
     admin_contact         = var.admin_contact == "" ? "your platform admin" : var.admin_contact
+  })
+}
+
+output "workgroup_plugin_json" {
+  description = "agent-plugins.org plugin.json manifest for ./<org_slug>-vibe-workgroup (installable via `agy plugin install`)."
+  value = jsonencode({
+    "$schema"   = "https://antigravity.google/schemas/v1/plugin.json"
+    name        = "${var.org_slug}-vibe-workgroup"
+    displayName = "${upper(var.org_slug)} Vibe Workgroup"
+    version     = "1.0.0"
+    description = "Local-first PGlite defaults and ${var.org_slug} vibe-publisher configuration for ${var.allowed_email_domains[0]} builders."
+    extensions = {
+      antigravity = {
+        companionPlugins = ["google-cloud-developer"]
+      }
+    }
   })
 }

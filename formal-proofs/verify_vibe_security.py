@@ -2025,11 +2025,15 @@ def verify_theorem_17_migration_privilege_confinement() -> TheoremReport:
     _fake_publish(cloud=fail_cloud)
     rid = naming.derive(who.email, "team-tracker", project_id="acme-vibe-housing", region="us-central1",
                         state_bucket="x").resource_id
-    live_window_closed = (cloud.owner_member.get(rid) is False and fail_cloud.owner_member.get(rid) is False
-                          and any(kw["owner_member"] for kw in tenant))
+    live_no_ambient_inherit = any("WITH INHERIT FALSE, SET TRUE" in q for q in platform_sql)
+    live_window_closed = (
+        cloud.owner_member.get(rid) is False and fail_cloud.owner_member.get(rid) is False
+        and rid not in cloud.publish_locks and rid not in fail_cloud.publish_locks
+        and any(kw["owner_member"] for kw in tenant)
+    )
     lint_catches_literal = any(rx.search("RESET ROLE;") for rx, _ in lint.MIGRATION_PRIVILEGE_PATTERNS)
 
-    def model(login_superuser, lint_literal, seed_superuser, platform_touches, window_closed):
+    def model(login_superuser, lint_literal, seed_superuser, platform_touches, window_closed, no_ambient_inherit=True):
         s = z3.Solver()
         literal_reset, hidden_reset, tenant_trigger = z3.Bools("literal_reset hidden_reset tenant_trigger")
         s.add(z3.Implies(literal_reset, z3.Not(z3.BoolVal(lint_literal))))  # bundle must pass lint
@@ -2039,11 +2043,12 @@ def verify_theorem_17_migration_privilege_confinement() -> TheoremReport:
             z3.And(tenant_trigger, z3.BoolVal(platform_touches)),      # tenant trigger fires in a superuser session
             z3.BoolVal(seed_superuser),                                # superusers bypass FORCE RLS on seed rows
             z3.Not(z3.BoolVal(window_closed)),                         # vibe_app_owner membership outlives publish
+            z3.Not(z3.BoolVal(no_ambient_inherit)),                    # live traffic inherits DDL during migration
         )
         return s, breach
 
     live = (live_login_superuser, lint_catches_literal, live_seed_as_superuser, live_platform_touches_tenant,
-            live_window_closed)
+            live_window_closed, live_no_ambient_inherit)
     s_nv, b_nv = model(*live)
     s_nv.add(z3.Not(b_nv))
     non_vacuous_ok = s_nv.check() == z3.sat and events[-1]["status"] == "done" and live_seed_rls
@@ -2066,6 +2071,13 @@ def verify_theorem_17_migration_privilege_confinement() -> TheoremReport:
     s3.add(b3)
     if s3.check() == z3.sat:
         counterexamples.append("V1 Leaked Owner Membership: a failed migration leaves the runtime role in `vibe_app_owner`.")
+    s4, b4 = model(False, True, False, False, True, False)
+    s4.add(b4)
+    if s4.check() == z3.sat:
+        counterexamples.append(
+            "V1 Ambient `INHERIT` on `GRANT vibe_app_owner`: live app pods sharing the runtime login passively "
+            "inherit DDL rights during the migration window unless granted `WITH INHERIT FALSE, SET TRUE`."
+        )
 
     s_v2, b_v2 = model(*live)
     s_v2.add(b_v2)
@@ -2212,10 +2224,17 @@ def verify_theorem_19_owner_scoped_logs_and_mount() -> TheoremReport:
         f"only-dir=tenants/{names_a.owner_slug}/{names_a.app_slug}",
         "only-dir=tenants/victim0000/payroll",
     )
+    owner_sql_src = (PUBLISHER_ASSETS_DIR / "owner_policies.sql").read_text(encoding="utf-8")
+    static_lint = any(
+        rx.search("app.use(express.static(process.env.VIBE_UPLOADS_DIR))")
+        for rx, _ in lint.DESTRUCTIVE_SQL_PATTERNS
+    )
     live_mount_confined = (
         lint.lint_service_manifest(rendered) == []
         and any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(root_mount))
         and any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(foreign_mount))
+        and "NULLIF(current_setting(" in owner_sql_src
+        and static_lint
     )
 
     # Symbolic model: publisher holds project-wide `logging.viewer`, and Cloud Run mounts the shared state bucket.

@@ -30,7 +30,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    - **Dockerfile is optional:** `package.json` (with `"start"`), `requirements.txt`/`pyproject.toml` (`main.py`/`app.py` or `Procfile`), or `go.mod` builds automatically via buildpacks. Copy `assets/Dockerfile.node` or `assets/Dockerfile.python` only when custom system packages are needed.
 4. **Package, dry-run, and publish** (exclude `.git`, `node_modules`, `.venv`, `data/`, `.env*`, local DB files; add `seed/<table>.jsonl` + `-F import=seed` only if the user explicitly opts in to importing local rows):
    ```bash
-   tar czf /tmp/app.tgz --exclude-vcs --exclude=node_modules --exclude=.venv --exclude=data --exclude='.env*' .
+   COPYFILE_DISABLE=1 tar czf /tmp/app.tgz --exclude-vcs --exclude=node_modules --exclude=.venv --exclude=data --exclude='.env*' .
    T=$(gcloud auth print-identity-token)
    curl -sN -H "Authorization: Bearer $T" -F bundle=@/tmp/app.tgz -F app="Team Tracker" -F dry_run=true "$PUB/v1/publish"
    ```

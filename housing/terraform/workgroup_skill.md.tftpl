@@ -5,7 +5,7 @@ description: "${company_domain} defaults for building internal web apps and team
 
 # ${org_slug} vibe workgroup
 
-**While building:** keep everything local. Run PGlite via `pglite-server --db=./data/pgdata --run "<dev cmd>" --include-database-url` (`@electric-sql/pglite-socket`, or PGlite directly) so the app uses one `DATABASE_URL` driver in both Node and Python, and store files in `VIBE_UPLOADS_DIR` (default `./data/uploads`). Put the schema in `migrations/0001_init.sql` from the start, with an `owner_email text` column on per-user tables. Don't create cloud resources or ask about projects, regions, or Dockerfiles.
+**While building:** keep everything local. Run PGlite via `pglite-server --db=./data/pgdata --run "<dev cmd>" --include-database-url` (`@electric-sql/pglite-socket`, or PGlite directly) so the app uses one `DATABASE_URL` driver in both Node and Python, and store files in `VIBE_UPLOADS_DIR` (default `./data/uploads`). Put the schema in `migrations/0001_init.sql` from the start (with an `owner_email text` column on per-user tables) and apply `migrations/*.sql` on startup in local mode only (`VIBE_MODE != 'cloud'`). Don't create cloud resources or ask about projects, regions, or Dockerfiles.
 
 **When the user asks to publish, deploy, share, or check logs:** use the `vibe-publish` skill with:
 

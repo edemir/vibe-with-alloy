@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS _vibe_publish.seed_imports (
     imported_by TEXT NOT NULL
 );
 REVOKE ALL ON _vibe_publish.seed_imports FROM PUBLIC;
+-- Distributed per-app migration lock (auto-expires after 15m so a crashed pod never wedges an app).
+CREATE TABLE IF NOT EXISTS _vibe_publish.publish_lock (
+    id         INTEGER PRIMARY KEY CHECK (id = 1),
+    holder     TEXT NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL
+);
+REVOKE ALL ON _vibe_publish.publish_lock FROM PUBLIC;
 
 ALTER ROLE __RUNTIME_ROLE__ CONNECTION LIMIT 120;
 ALTER ROLE __RUNTIME_ROLE__ SET idle_in_transaction_session_timeout = '15s';

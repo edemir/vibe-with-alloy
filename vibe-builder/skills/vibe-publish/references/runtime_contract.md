@@ -18,9 +18,9 @@
 
 1. ★ **Shallow health probe (`GET /_vibe/alive`).** Return 200 from memory with zero SQL, and never run `setInterval` / cron "keep-alive" queries. Idle databases auto-pause to \$0; SQL probes keep them awake forever.
 2. **One `DATABASE_URL` pool (`min=0, max=10`, `connect_timeout>=35s`) + cold-wake UX.** Run local dev with `npx @electric-sql/pglite-socket --db=./data/pgdata --run "<dev cmd>" --include-database-url` so Node (`pg`) and Python (`psycopg` / `asyncpg`) use the exact same driver locally and in cloud mode. Serve the HTML shell immediately, coalesce concurrent wake calls (`wakeUpSingleflight`), and show a brief "waking up…" state if the first API call waits a few seconds for the database to resume.
-3. ★ **Verified company identity + transaction-local RLS context.** In cloud mode read `X-Goog-Authenticated-User-Email` (strip `accounts.google.com:`; optionally verify `X-Goog-IAP-JWT-Assertion`). Never trust `X-User-Email`, `X-Forwarded-User`, query params, or bodies. Wrap every DB request in a transaction whose first statement is `SELECT set_config('app.iap_user_email', $1, true)` (`true` = transaction-local; `false` leaks identity across pooled connections).
-4. ★ **Schema in `migrations/NNNN_*.sql`, zero DDL at runtime.** The runtime role has `SELECT/INSERT/UPDATE/DELETE` only (`statement_timeout=30s`, `idle_in_transaction_session_timeout=15s`). Never run `CREATE TABLE IF NOT EXISTS`, `prisma migrate deploy`, `drizzle-kit push`, or `create_all()` on startup in cloud mode. Never `DROP TABLE/COLUMN` or `TRUNCATE` (move retired tables to `_vibe_recycle_bin`, rename retired columns to `_deprecated_<name>`).
-5. ★ **Files in `VIBE_UPLOADS_DIR` (or `$VIBE_STATE_FOLDER`), never in the DB.** Read and write user files with normal filesystem calls under `process.env.VIBE_UPLOADS_DIR ?? "./data/uploads"`, and track ownership in a table row so RLS gates every download route. ★ Never store `BYTEA` or base64 data URIs in PostgreSQL, never expose `allUsers` / `make_public()`, and **never open SQLite or PGlite on `VIBE_UPLOADS_DIR`** (Cloud Storage FUSE has no POSIX file locks).
+3. ★ **Verified company identity + transaction-local RLS context.** In cloud mode read `X-Goog-Authenticated-User-Email` (strip `accounts.google.com:` and reject with HTTP 401 if empty; optionally verify `X-Goog-IAP-JWT-Assertion`). Never trust `X-User-Email`, `X-Forwarded-User`, query params, or bodies. Wrap every DB request in a transaction whose first statement is `SELECT set_config('app.iap_user_email', $1, true)` (`true` = transaction-local; `false` leaks identity across pooled connections).
+4. ★ **Schema in `migrations/NNNN_*.sql`, zero DDL at runtime.** The runtime role has `SELECT/INSERT/UPDATE/DELETE` only (`statement_timeout=30s`, `idle_in_transaction_session_timeout=15s`). Apply `migrations/*.sql` on startup **only** when `VIBE_MODE !== 'cloud'` (because local `pglite-server` boots empty); never run `CREATE TABLE IF NOT EXISTS`, `prisma migrate deploy`, `drizzle-kit push`, or `create_all()` in cloud mode. Never `DROP TABLE/COLUMN` or `TRUNCATE` (move retired tables to `_vibe_recycle_bin`, rename retired columns to `_deprecated_<name>`).
+5. ★ **Files in `VIBE_UPLOADS_DIR` (or `$VIBE_STATE_FOLDER`), never in the DB.** Read and write user files with normal filesystem calls under `process.env.VIBE_UPLOADS_DIR ?? "./data/uploads"`, and track ownership in a table row so RLS gates every download route. ★ Never mount `VIBE_UPLOADS_DIR` as a static web directory (`express.static` / `StaticFiles` bypasses per-user RLS!), never store `BYTEA` or base64 data URIs in PostgreSQL, never expose `allUsers` / `make_public()`, and **never open SQLite or PGlite on `VIBE_UPLOADS_DIR`** (Cloud Storage FUSE has no POSIX file locks).
 6. **Buildpack-ready entrypoint (no `Dockerfile` required).**
    - **Node.js:** `package.json` at bundle root with `"scripts": {"start": "node server.js"}` (if TypeScript/Vite, include a `"build"` script).
    - **Python:** `requirements.txt` or `pyproject.toml` plus `Procfile` (`web: uvicorn main:app --host 0.0.0.0 --port $PORT`) or `main.py`/`app.py`.
@@ -54,10 +54,21 @@ export async function withUser<T>(email: string, fn: (c: pg.PoolClient) => Promi
   }
 }
 
-export const currentUser = (req: { headers: Record<string, string | undefined> }) =>
-  process.env.VIBE_MODE === "cloud"
-    ? (req.headers["x-goog-authenticated-user-email"] ?? "").replace(/^accounts\.google\.com:/, "")
-    : (process.env.VIBE_LOCAL_USER ?? "me@localhost");
+export function currentUser(req: { headers: Record<string, string | undefined> }): string {
+  if (process.env.VIBE_MODE !== "cloud") return process.env.VIBE_LOCAL_USER ?? "me@localhost";
+  const email = (req.headers["x-goog-authenticated-user-email"] ?? "").replace(/^accounts\.google\.com:/, "").trim();
+  if (!email) throw Object.assign(new Error("unauthenticated"), { status: 401 });
+  return email;
+}
+
+// Run once at startup: applies migrations/*.sql locally (pglite-server starts empty), no-op in cloud.
+import fs from "node:fs";
+export async function initLocalDb() {
+  if (process.env.VIBE_MODE === "cloud" || !fs.existsSync("migrations")) return;
+  for (const f of fs.readdirSync("migrations").filter((n) => n.endsWith(".sql")).sort()) {
+    await pool.query(fs.readFileSync(`migrations/${f}`, "utf8"));
+  }
+}
 
 export const uploadsDir = process.env.VIBE_UPLOADS_DIR ?? "./data/uploads";
 ```

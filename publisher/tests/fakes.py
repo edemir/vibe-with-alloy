@@ -97,6 +97,7 @@ class FakeCloud:
         self.applied: dict[str, dict[str, str]] = {}
         self.seeded: dict[str, set[str]] = {}
         self.owner_member: dict[str, bool] = {}
+        self.publish_locks: dict[str, str] = {}
         self.iap: dict[str, list[tuple[str, str]]] = {}
         self.rows: dict[tuple[str, str], int] = {}
         self.fail_tenant_sql = False
@@ -172,6 +173,16 @@ class FakeCloud:
                 out.append([{"n": int(args[0] in self.seeded.get(resource_id, set()))}])
             elif sql.startswith("INSERT INTO _vibe_publish.seed_imports"):
                 self.seeded.setdefault(resource_id, set()).add(args[0])
+                out.append([])
+            elif sql.startswith("INSERT INTO _vibe_publish.publish_lock"):
+                if resource_id in self.publish_locks:
+                    out.append([])
+                else:
+                    self.publish_locks[resource_id] = args[0]
+                    out.append([{"holder": args[0]}])
+            elif sql.startswith("DELETE FROM _vibe_publish.publish_lock"):
+                if self.publish_locks.get(resource_id) == args[0]:
+                    self.publish_locks.pop(resource_id, None)
                 out.append([])
             elif sql.startswith("GRANT vibe_app_owner TO"):
                 self.owner_member[resource_id] = True

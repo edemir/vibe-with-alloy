@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Set up (or upgrade) the vibe housing project, then write the builder skill
-# `<org_slug>-vibe-workgroup/SKILL.md` into the current directory.
+# Set up (or upgrade) the vibe housing project, then write the installable
+# builder plugin `./<org_slug>-vibe-workgroup/` into the current directory.
 #
 # Usage: housing/bootstrap.sh [--plan] [--yes] [--skip-build]
 #   --plan        show the Terraform plan and exit
@@ -91,11 +91,18 @@ else
 fi
 
 skill_name="$(tf output -raw workgroup_skill_name)"
-mkdir -p "$OUT_DIR/$skill_name"
-tf output -raw workgroup_skill_md >"$OUT_DIR/$skill_name/SKILL.md"
+plugin_dir="$OUT_DIR/$skill_name"
+mkdir -p "$plugin_dir/skills/$skill_name" "$plugin_dir/.claude-plugin"
+tf output -raw workgroup_plugin_json >"$plugin_dir/plugin.json"
+tf output -raw workgroup_plugin_json >"$plugin_dir/.claude-plugin/plugin.json"
+tf output -raw workgroup_plugin_json >"$plugin_dir/gemini-extension.json"
+tf output -raw workgroup_skill_md >"$plugin_dir/skills/$skill_name/SKILL.md"
 cat <<EOF
 
-Done. Builder skill written to: $OUT_DIR/$skill_name/SKILL.md
-Give builders that folder plus the vibe-builder plugin (it contains the
-publisher URL and company domain, so keep it out of public repos).
+Done. Builder workgroup plugin written to: $plugin_dir
+Builders install it alongside vibe-builder with:
+  agy plugin install google-cloud-developer
+  agy plugin install <path-to>/vibe-builder
+  agy plugin install $plugin_dir
+(Keep $skill_name out of public repos: it contains your publisher URL and domain.)
 EOF

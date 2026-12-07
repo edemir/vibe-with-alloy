@@ -253,6 +253,27 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaises(PolicyError):
             asyncio.run(pub.logs(alice, "team-tracker", since_minutes=0))
 
+    def test_no_inherit_grant_nullif_rls_and_concurrent_publish_lock(self):
+        cloud, who = FakeCloud(), caller()
+        events = run(cloud, who)
+        self.assertEqual(events[-1]["status"], "done")
+        rid = names(who).resource_id
+        pt_sql = [sql for c, kw in cloud.calls if c == "platform_transaction" for sql, _ in kw["statements"]]
+        self.assertTrue(any("WITH INHERIT FALSE, SET TRUE" in sql for sql in pt_sql), pt_sql)
+        self.assertNotIn(rid, cloud.publish_locks, "publish lock released after migration")
+
+        tx_sql = [sql for c, kw in cloud.calls if c == "tenant_transaction" for sql, _ in kw["statements"]]
+        self.assertTrue(any("NULLIF(current_setting(" in sql for sql in tx_sql))
+
+        # Simulate an in-flight concurrent publish holding the DB lock while a new migration arrives.
+        cloud.publish_locks[rid] = "other-holder"
+        v2 = {**GOOD_APP, "migrations/0002_next.sql": "ALTER TABLE items ADD COLUMN note text;\n"}
+        conflict = run(cloud, who, files=v2)
+        self.assertEqual(conflict[-1]["status"], "error")
+        self.assertEqual(conflict[-1]["step"], "apply_migrations")
+        self.assertEqual(conflict[-1]["http_status"], 409)
+        self.assertEqual(cloud.publish_locks.get(rid), "other-holder", "in-flight holder's lock preserved")
+
 
 if __name__ == "__main__":
     unittest.main()

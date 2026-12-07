@@ -21,6 +21,7 @@ import json
 import logging
 from pathlib import Path
 import re
+import secrets
 import tempfile
 from typing import Any, AsyncIterator, Callable
 
@@ -89,6 +90,10 @@ class PolicyError(PublishError):
 
 class NotFoundError(PublishError):
     http_status = 404
+
+
+class ConflictError(PublishError):
+    http_status = 409
 
 
 @dataclass(frozen=True)
@@ -324,9 +329,24 @@ class Publisher:
             return {"applied": 0}
 
         role = naming.quote_ident(n.db_runtime_role)
-        await self.cloud.platform_transaction(n.resource_id, [(f"GRANT vibe_app_owner TO {role}", ())])
+        lock_token = secrets.token_hex(16)
+        locked = await self.cloud.platform_transaction(n.resource_id, [(
+            "INSERT INTO _vibe_publish.publish_lock (id, holder, expires_at) "
+            "VALUES (1, $1, clock_timestamp() + INTERVAL '15 minutes') "
+            "ON CONFLICT (id) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at "
+            "WHERE _vibe_publish.publish_lock.expires_at < clock_timestamp() "
+            "RETURNING holder",
+            (lock_token,),
+        )])
+        if not locked or not locked[0]:
+            raise ConflictError("another publish of this app is currently running migrations; wait a moment and retry")
         owner_sql = (ASSETS / "owner_policies.sql").read_text(encoding="utf-8")
         try:
+            # PG 18 `WITH INHERIT FALSE, SET TRUE`: live app traffic sharing `role` NEVER inherits
+            # DDL/owner privileges passively; only explicit `SET LOCAL ROLE vibe_app_owner` activates it.
+            await self.cloud.platform_transaction(
+                n.resource_id, [(f"GRANT vibe_app_owner TO {role} WITH INHERIT FALSE, SET TRUE", ())]
+            )
             for filename, sql, digest in pending:
                 # Owner convention runs atomically in the same transaction as each migration so a
                 # table with `owner_email` never commits without FORCE ROW LEVEL SECURITY.
@@ -345,7 +365,10 @@ class Publisher:
                     )],
                 )
         finally:
-            await self.cloud.platform_transaction(n.resource_id, [(f"REVOKE vibe_app_owner FROM {role}", ())])
+            await self.cloud.platform_transaction(n.resource_id, [
+                (f"REVOKE vibe_app_owner FROM {role}", ()),
+                ("DELETE FROM _vibe_publish.publish_lock WHERE holder = $1", (lock_token,)),
+            ])
         return {"applied": len(pending)}
 
     async def _step_import_seed(self, ctx: _Ctx) -> dict:

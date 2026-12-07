@@ -26,9 +26,8 @@ flowchart LR
 git clone --depth 1 https://github.com/edemir/vibe-with-alloy.git /tmp/vibe-with-alloy
 agy plugin install google-cloud-developer
 agy plugin install /tmp/vibe-with-alloy/vibe-builder
+agy plugin install /path/to/<org>-vibe-workgroup   # plugin folder from your Platform Admin
 ```
-
-*(Install alongside your organization's `<org>-vibe-workgroup` skill distributed by your Platform Admin so you can describe apps in plain English with zero project IDs or CLI flags.)*
 
 ### 2. For Platform Admins (housing project)
 
@@ -41,7 +40,7 @@ gcloud auth login && gcloud auth application-default login
 housing/bootstrap.sh            # --plan to preview, --yes to skip prompts, re-run to upgrade
 ```
 
-The script runs two Terraform applies around a digest-pinned `vibe-publisher` image build, smoke-tests the publisher, and writes `./<org_slug>-vibe-workgroup/SKILL.md` (about 20 lines: local-first defaults plus the publisher URL). Distribute that folder to builders with `vibe-builder`.
+The script runs two Terraform applies around a digest-pinned `vibe-publisher` image build, smoke-tests the publisher, and writes an installable plugin folder `./<org_slug>-vibe-workgroup/` (`plugin.json` + ~25-line `SKILL.md` with local-first defaults and the publisher URL). Builders install it with `agy plugin install ./<org_slug>-vibe-workgroup`.
 
 ---
 

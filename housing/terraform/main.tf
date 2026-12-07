@@ -55,6 +55,7 @@ locals {
     "iam.googleapis.com",
     "iamcredentials.googleapis.com",
     "iap.googleapis.com",
+    "logging.googleapis.com",
     "networkconnectivity.googleapis.com",
     "orgpolicy.googleapis.com",
     "run.googleapis.com",

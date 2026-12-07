@@ -264,6 +264,9 @@ spec:
         self.assertIn("-vibe-workgroup", publish)
         self.assertIn("publisher_url", publish)
         self.assertNotIn("vibe-admin-bootstrap", publish)
+        self.assertIn('output "workgroup_plugin_json"', outputs_tf)
+        bootstrap_sh = (ROOT / "housing" / "bootstrap.sh").read_text(encoding="utf-8")
+        self.assertIn("workgroup_plugin_json", bootstrap_sh)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

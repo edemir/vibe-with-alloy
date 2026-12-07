@@ -126,7 +126,8 @@ class GcpCloud:
     async def _call(self, method: str, url: str, **kw: Any) -> dict | None:
         return await asyncio.to_thread(self._call_sync, method, url, **kw)
 
-    async def _wait(self, op: dict, base: str, *, timeout_s: int = 1800) -> dict:
+    async def _wait(self, op: dict, base: str, *, timeout_s: int = 1800,
+                    return_op_on_error: bool = False) -> dict:
         deadline = time.monotonic() + timeout_s
         delay = 1.0
         while not op.get("done"):
@@ -136,6 +137,8 @@ class GcpCloud:
             delay = min(delay * 1.5, 10.0)
             op = await self._call("GET", f"{base}/{op['name']}") or {}
         if "error" in op:
+            if return_op_on_error:
+                return op
             raise RuntimeError(f"operation {op.get('name')} failed: {op['error']}")
         return op.get("response", {})
 
@@ -385,11 +388,16 @@ class GcpCloud:
         }
         op = await self._call("POST", f"{BUILD}/{self.parent}/builds", json=build)
         meta_build = ((op or {}).get("metadata") or {}).get("build") or {}
-        result = await self._wait(op or {}, BUILD, timeout_s=1500)
-        if result.get("status") != "SUCCESS":
+        done = await self._wait(op or {}, BUILD, timeout_s=1500, return_op_on_error=True)
+        # Cloud Build sets `op.error` when a build fails and leaves the Build under `op.metadata.build`.
+        done_meta = (done.get("metadata") or {}).get("build") or {}
+        result = done_meta if "error" in done else done
+        status = result.get("status") or ("FAILURE" if "error" in done else "UNKNOWN")
+        if status != "SUCCESS":
             bid = str(result.get("id") or meta_build.get("id") or "unknown")
             tail = await self._safe_build_log_tail(bid)
-            raise BuildFailedError(bid, tail or [f"build {bid} finished with status {result.get('status')}"])
+            msg = (done.get("error") or {}).get("message") or f"build {bid} finished with status {status}"
+            raise BuildFailedError(bid, tail or [str(msg)])
         for img in (result.get("results") or {}).get("images", []):
             if img.get("name") == tag and str(img.get("digest", "")).startswith("sha256:"):
                 return f"{image}@{img['digest']}"
@@ -413,6 +421,10 @@ class GcpCloud:
         knative = (f"https://{self.s.region}-run.googleapis.com/apis/serving.knative.dev/v1/"
                    f"namespaces/{self.s.project_id}/services")
         if exists:
+            cur = await self._call("GET", f"{knative}/{resource_id}", ok404=True) or {}
+            rv = (cur.get("metadata") or {}).get("resourceVersion")
+            if rv:
+                body.setdefault("metadata", {})["resourceVersion"] = rv
             await self._call("PUT", f"{knative}/{resource_id}", json=body)
         else:
             await self._call("POST", knative, json=body)

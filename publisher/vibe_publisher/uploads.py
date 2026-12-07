@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 import re
 import secrets
+import shutil
 import tarfile
 
 from . import naming
@@ -64,6 +65,13 @@ def safe_extract(archive: Path, dest: Path) -> None:
                     raise UploadError(f"archive member escapes the bundle root ({m.name!r})")
             # `data` filter rejects absolute paths, `..` traversal, links and special files.
             tf.extractall(dest, filter="data")
+        # Strip macOS Finder / BSD tar metadata (`._*` AppleDouble, `.DS_Store`, `__MACOSX`)
+        # so Mac users' bundles never trip migration/seed filename checks or UTF-8 decoding.
+        for item in sorted(dest.rglob("*"), reverse=True):
+            if item.name == "__MACOSX" and item.is_dir():
+                shutil.rmtree(item, ignore_errors=True)
+            elif item.is_file() and (item.name == ".DS_Store" or item.name.startswith("._")):
+                item.unlink(missing_ok=True)
     except (tarfile.TarError, OSError) as exc:
         raise UploadError(f"source bundle is not a valid .tgz: {exc}") from exc
 
@@ -81,14 +89,14 @@ def load_bundle(root: Path, *, include_seed: bool) -> Bundle:
     mig_dir = root / "migrations"
     if mig_dir.is_dir():
         for p in sorted(mig_dir.iterdir()):
-            if p.is_file() and p.suffix == ".sql":
+            if p.is_file() and p.suffix == ".sql" and not p.name.startswith("._"):
                 if not MIGRATION_NAME_RE.match(p.name):
                     raise UploadError(f"migration {p.name!r} must be named NNNN_description.sql")
                 bundle.migrations.append((p.name, p.read_text(encoding="utf-8")))
     seed_dir = root / "seed"
     if include_seed and seed_dir.is_dir():
         for p in sorted(seed_dir.iterdir()):
-            if not (p.is_file() and p.suffix == ".jsonl"):
+            if not (p.is_file() and p.suffix == ".jsonl") or p.name.startswith("._"):
                 continue
             table = p.stem
             if not SEED_TABLE_RE.match(table):

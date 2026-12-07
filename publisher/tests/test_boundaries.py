@@ -233,6 +233,77 @@ class RenderTests(unittest.TestCase):
             with self.subTest(bad_bid), self.assertRaises(ValueError):
                 gcp.build_log_filter(bad_bid)
 
+    def test_macos_appledouble_stripped_and_static_uploads_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            arc = Path(tmp) / "mac.tgz"
+            arc.write_bytes(make_bundle({
+                "package.json": "{}",
+                "._package.json": b"\x00\x05\x16\x07\xff\xfe",
+                ".DS_Store": b"\x00\x00\x00\x01Bud1",
+                "__MACOSX/._server.js": b"\x00\x05\x16\x07",
+                "migrations/0001_init.sql": "CREATE TABLE t (id bigint primary key, owner_email text);",
+                "migrations/._0001_init.sql": b"\x00\x05\x16\x07\xff",
+                "seed/t.jsonl": '{"id": 1}\n',
+                "seed/._t.jsonl": b"\x00\x05\x16\x07\xff\xfe",
+            }))
+            out = Path(tmp) / "out"
+            uploads.safe_extract(arc, out)
+            b = uploads.load_bundle(out, include_seed=True)
+            self.assertEqual([m[0] for m in b.migrations], ["0001_init.sql"])
+            self.assertEqual(len(b.seeds), 1)
+            self.assertEqual(lint.lint_bundle(out), [])
+
+        bad_static = Path(tempfile.mkdtemp())
+        (bad_static / "package.json").write_text("{}")
+        (bad_static / "server.js").write_text("app.use('/uploads', express.static(process.env.VIBE_UPLOADS_DIR));\n")
+        self.assertTrue(any("UNAUTHENTICATED_UPLOADS_STATIC_MOUNT" in e for e in lint.lint_bundle(bad_static)))
+
+    def test_gcp_build_lro_error_surfaces_build_failed_and_knative_put_copies_resource_version(self):
+        import asyncio
+        from vibe_publisher.cloud import BuildFailedError
+
+        class DummyCreds:
+            valid = True
+            token = "tok"
+            def before_request(self, *_a, **_kw): pass
+            def refresh(self, *_a, **_kw): pass
+
+        adapter = gcp.GcpCloud(SETTINGS, credentials=DummyCreds())
+        put_bodies: list[dict] = []
+
+        async def fake_call(method: str, url: str, **kw):
+            if method == "POST" and url.endswith("/builds"):
+                return {
+                    "name": "operations/build/acme/11111111-2222-3333-4444-555555555555",
+                    "done": True,
+                    "error": {"code": 2, "message": "Build failed; check build logs"},
+                    "metadata": {"build": {"id": "11111111-2222-3333-4444-555555555555", "status": "FAILURE"}},
+                }
+            if method == "POST" and url.endswith("/entries:list"):
+                return {"entries": [{"timestamp": "2026-12-07T00:00:00Z", "severity": "ERROR",
+                                     "textPayload": "npm ERR! Missing script: start"}]}
+            if method == "GET" and "/apis/serving.knative.dev/v1/" in url:
+                return {"metadata": {"resourceVersion": "rv-42"},
+                        "status": {"url": "https://x.a.run.app",
+                                   "conditions": [{"type": "Ready", "status": "True"}]}}
+            if method == "PUT" and "/apis/serving.knative.dev/v1/" in url:
+                put_bodies.append(kw["json"])
+                return {}
+            return {}
+
+        adapter._call = fake_call  # type: ignore[method-assign]
+        with self.assertRaises(BuildFailedError) as ctx:
+            asyncio.run(adapter.build_image(
+                source_url="https://signed", source_sha256="a" * 64,
+                image="us-central1-docker.pkg.dev/p/vibe-apps/x", labels={}, buildpacks=True,
+            ))
+        self.assertEqual(ctx.exception.log_tail, ["npm ERR! Missing script: start"])
+
+        manifest = render_manifest(self.names, SETTINGS, f"{self.names.image}@sha256:{'b' * 64}", "2026-12-07")
+        url = asyncio.run(adapter.deploy_service(self.names.resource_id, manifest, exists=True))
+        self.assertEqual(url, "https://x.a.run.app")
+        self.assertEqual(put_bodies[0]["metadata"]["resourceVersion"], "rv-42")
+
 
 if __name__ == "__main__":
     unittest.main()

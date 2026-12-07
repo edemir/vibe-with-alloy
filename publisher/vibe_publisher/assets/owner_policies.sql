@@ -4,6 +4,7 @@
 --   * no policy yet  -> DEFAULT current user, owner index, owner-only policy
 --   * policy present -> left exactly as the migration wrote it ("custom")
 --   * always         -> ENABLE + FORCE row level security
+--   * NULLIF(..., '') ensures an empty or missing GUC evaluates to NULL, never matching `'' = ''`
 -- Tables without `owner_email` are shared by every signed-in user of the app (reported in the
 -- dry run so the builder's agent confirms that with the user).
 DO $vibe_owner$
@@ -22,13 +23,14 @@ BEGIN
         IF NOT t.has_policy THEN
             IF NOT t.atthasdef THEN
                 EXECUTE format(
-                    'ALTER TABLE public.%I ALTER COLUMN owner_email SET DEFAULT current_setting(%L, true)',
-                    t.relname, 'app.iap_user_email');
+                    'ALTER TABLE public.%I ALTER COLUMN owner_email SET DEFAULT NULLIF(current_setting(%L, true), %L)',
+                    t.relname, 'app.iap_user_email', '');
             END IF;
             EXECUTE format(
-                'CREATE POLICY vibe_owner ON public.%I USING (owner_email = current_setting(%L, true)) '
-                'WITH CHECK (owner_email = current_setting(%L, true))',
-                t.relname, 'app.iap_user_email', 'app.iap_user_email');
+                'CREATE POLICY vibe_owner ON public.%I '
+                'USING (owner_email = NULLIF(current_setting(%L, true), %L)) '
+                'WITH CHECK (owner_email = NULLIF(current_setting(%L, true), %L))',
+                t.relname, 'app.iap_user_email', '', 'app.iap_user_email', '');
             EXECUTE format('CREATE INDEX IF NOT EXISTS %I ON public.%I (owner_email)',
                            left(t.relname, 50) || '_owner_idx', t.relname);
         END IF;

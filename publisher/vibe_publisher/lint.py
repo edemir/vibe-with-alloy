@@ -59,6 +59,12 @@ DESTRUCTIVE_SQL_PATTERNS = [
      "LEGACY_NL_EXT: Prefer AlloyDB `QueryData` with declarative Context Sets (`templates`, `facets`, `value_searches`) over legacy `alloydb_ai_nl`."),
     (re.compile(r"(sqlite3\.connect|better-sqlite3|new\s+Database|new\s+PGlite)\s*\([^)\n]*(VIBE_UPLOADS_DIR|/data/uploads)", re.I),
      "GCSFUSE_DB_LOCK_TRAP: Never open SQLite or PGlite on `$VIBE_UPLOADS_DIR` (`/data/uploads`); Cloud Storage FUSE has no file locking. Use `DATABASE_URL` in cloud mode."),
+    (re.compile(
+        r"(express\.static|StaticFiles\s*\(|fastifyStatic|serveStatic|http\.FileServer)\s*\(?[^;\n]{0,160}"
+        r"(VIBE_UPLOADS_DIR|uploadsDir|uploads_dir|/data/uploads)",
+        re.I,
+    ),
+     "UNAUTHENTICATED_UPLOADS_STATIC_MOUNT: Never serve `$VIBE_UPLOADS_DIR` (`/data/uploads`) via a static directory mount (`express.static` / `StaticFiles`); serve downloads through a route that queries the table row first so PostgreSQL RLS enforces ownership."),
 ]
 
 # Applied only to `migrations/*.sql`: tenant DDL must never touch roles, platform schemas,
