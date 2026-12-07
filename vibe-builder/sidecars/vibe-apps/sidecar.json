@@ -1,0 +1,18 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "Vibe Apps",
+  "description": "Minimalistic side panel to view your published Vibe apps, share with teammates, inspect logs, and publish the active workspace.",
+  "has_web_ui": true,
+  "ui_config": {
+    "display_name": "Vibe Apps",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "Vibe Apps"
+      }
+    ]
+  }
+}

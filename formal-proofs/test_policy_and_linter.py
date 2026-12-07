@@ -267,5 +267,25 @@ spec:
         bootstrap_sh = (ROOT / "housing" / "bootstrap.sh").read_text(encoding="utf-8")
         self.assertIn("workgroup_plugin_json", bootstrap_sh)
 
+    def test_vibe_apps_sidecar_manifest_and_zero_deps(self) -> None:
+        sidecar_dir = ROOT / "vibe-builder" / "sidecars" / "vibe-apps"
+        manifest = json.loads((sidecar_dir / "sidecar.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["command"], "node")
+        self.assertEqual(manifest["args"], ["main.mjs"])
+        self.assertTrue(manifest["has_web_ui"])
+        views = manifest["ui_config"]["views"]
+        self.assertEqual(len(views), 1)
+        self.assertEqual(views[0]["entrypoint"], "SIDECAR_UI_ENTRYPOINT_AUX_PANE")
+        self.assertEqual(views[0]["path"], "/")
+        self.assertTrue((sidecar_dir / "main.mjs").is_file())
+        self.assertTrue((sidecar_dir / "lib.mjs").is_file())
+        self.assertTrue((sidecar_dir / "index.html").is_file())
+        # Zero npm dependencies or node_modules inside the plugin.
+        self.assertEqual(list((ROOT / "vibe-builder").rglob("package.json")), [])
+        self.assertEqual(list((ROOT / "vibe-builder").rglob("node_modules")), [])
+        html = (sidecar_dir / "index.html").read_text(encoding="utf-8")
+        self.assertIn('<script src="/preload.js"></script>', html)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

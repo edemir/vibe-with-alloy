@@ -9,7 +9,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
 
 **Plain-language UX:** say "publishing", "your team database", "company sign-in". Never mention AlloyDB, IAP, PSC, buildpacks, gcsfuse, service accounts, or Cloud Build unless asked.
 
-**Config:** read `publisher_url`, `allowed_email_domains`, `team_share`, `builders_group`, and `admin_contact` from `<org>-vibe-workgroup` (fallback: `$VIBE_PUBLISHER_URL`). If missing, stop and tell the user their platform admin needs to run `housing/bootstrap.sh`.
+**Config:** read `publisher_url`, `allowed_email_domains`, `team_share`, `builders_group`, and `admin_contact` from `<org>-vibe-workgroup` (fallbacks: `$VIBE_PUBLISHER_URL`, or `publisherUrl` in `~/.gemini/antigravity/sidecar_data/vibe-builder/vibe-apps/data/config.json` saved via the Vibe Apps side panel). If missing, stop and tell the user to paste their publisher URL in the [Vibe Apps](sidecar://vibe-builder/vibe-apps/) panel or ask their platform admin to run `housing/bootstrap.sh`.
 
 ## Flow (confirm the plan in one short plain-English message before publishing)
 

@@ -2,8 +2,8 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "vibe-builder",
   "displayName": "Vibe Builder",
-  "version": "1.1.0",
-  "description": "Declarative skills (`alloydb-ai-data`, `vibe-publish`) for building internal apps locally (PGlite) and publishing them to a shared housing project (Cloud Run + IAP + AlloyDB Express) through the org's vibe-publisher service.",
+  "version": "1.2.0",
+  "description": "Declarative skills (`alloydb-ai-data`, `vibe-publish`) and a zero-dependency `Vibe Apps` UI sidecar panel for building internal apps locally (PGlite) and publishing, sharing, inspecting logs, and managing them via the org's vibe-publisher service.",
   "author": {
     "name": "edemir",
     "url": "https://github.com/edemir/vibe-with-alloy"
