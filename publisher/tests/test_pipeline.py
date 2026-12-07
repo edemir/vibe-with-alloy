@@ -313,6 +313,46 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("safe to retry", events[-1]["error"])
         self.assertTrue(any("ClustersPerProjectPerRegion" in d for d in events[-1]["details"]))
 
+    def test_iap_prewarm_overlaps_build_and_skips_wait_on_republish(self):
+        from dataclasses import replace
+
+        wait_settings = replace(SETTINGS, iap_propagation_wait_s=0.12)
+        cloud, who = FakeCloud(), caller()
+        uid = "a" * 32
+        cloud.objects[f"cloudbuild-staging/{who.owner_label}/{uid}.tgz"] = make_bundle(GOOD_APP)
+        pub = Publisher(cloud, wait_settings, today=lambda: TODAY)
+
+        async def collect(req: PublishRequest) -> list[dict]:
+            return [ev async for ev in pub.run(who, req)]
+
+        # 1. Brand-new app: prewarm_iap_service + grant_iap_access happen BEFORE build_image,
+        # and grant_access probes edge readiness + waits the remaining propagation buffer.
+        first = asyncio.run(collect(PublishRequest(app="team-tracker", upload_id=uid)))
+        self.assertEqual(first[-1]["status"], "done")
+        call_names = cloud.names()
+        self.assertIn("prewarm_iap_service", call_names)
+        self.assertLess(call_names.index("prewarm_iap_service"), call_names.index("build_image"))
+        self.assertLess(call_names.index("grant_iap_access"), call_names.index("build_image"))
+        self.assertIn("wait_iap_edge_ready", call_names)
+        grant_ok = [e for e in first if e.get("step") == "grant_access" and e.get("status") == "ok"][0]
+        self.assertGreater(grant_ok.get("iap_waited_s", 0), 0)
+
+        # 2. Re-publish of existing app (owner already granted): NO prewarm, NO edge wait, 0s sleep.
+        cloud.calls.clear()
+        cloud.objects[f"cloudbuild-staging/{who.owner_label}/{uid}.tgz"] = make_bundle(GOOD_APP)
+        second = asyncio.run(collect(PublishRequest(app="team-tracker", upload_id=uid)))
+        self.assertEqual(second[-1]["status"], "done")
+        self.assertNotIn("prewarm_iap_service", cloud.names())
+        self.assertNotIn("wait_iap_edge_ready", cloud.names())
+        grant_ok2 = [e for e in second if e.get("step") == "grant_access" and e.get("status") == "ok"][0]
+        self.assertNotIn("iap_waited_s", grant_ok2)
+
+        # 3. Failed build after prewarm does NOT leak a pre-warmed shell into list_apps().
+        cloud2 = FakeCloud()
+        cloud2.fail_build_logs = ["build error"]
+        run(cloud2, who, app="broken-app")
+        self.assertEqual(asyncio.run(Publisher(cloud2, SETTINGS, today=lambda: TODAY).list_apps(who)), [])
+
 
 if __name__ == "__main__":
     unittest.main()

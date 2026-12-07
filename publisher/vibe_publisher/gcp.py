@@ -158,16 +158,16 @@ class GcpCloud:
         return op.get("response", {})
 
     async def _update_policy(self, get_url: str, set_url: str, mutate, *, get_body: dict | None = None,
-                             method_get: str = "POST", method_set: str = "POST", wrap: bool = True) -> None:
+                             method_get: str = "POST", method_set: str = "POST", wrap: bool = True) -> bool:
         for attempt in range(6):
             policy = await self._call(method_get, get_url, json=get_body) if method_get == "POST" \
                 else await self._call(method_get, get_url)
             policy = policy or {}
             if not mutate(policy):
-                return
+                return False
             try:
                 await self._call(method_set, set_url, json={"policy": policy} if wrap else policy)
-                return
+                return True
             except AlreadyExistsError:  # 409 = etag conflict; re-read and retry
                 await asyncio.sleep(0.5 * (attempt + 1))
         raise RuntimeError(f"IAM policy update kept conflicting: {set_url}")
@@ -553,6 +553,55 @@ class GcpCloud:
         svc = await self._call("GET", f"{RUN2}/{self._svc(resource_id)}", ok404=True)
         return None if svc is None else self._norm_service(svc)
 
+    async def _set_iap_only_invoker(self, resource_id: str) -> None:
+        # Only the IAP service agent may invoke app services (Z3 T18): replace, never append.
+        iap_agent = f"serviceAccount:service-{self.s.project_number}@gcp-sa-iap.iam.gserviceaccount.com"
+        base = f"{RUN2}/{self._svc(resource_id)}"
+
+        def mutate(p: dict) -> bool:
+            others = [b for b in p.get("bindings", []) if b.get("role") != INVOKER]
+            p["bindings"] = others + [{"role": INVOKER, "members": [iap_agent]}]
+            return True
+        await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy", mutate, method_get="GET")
+
+    async def prewarm_iap_service(
+        self, resource_id: str, *, labels: dict[str, str], runtime_sa_email: str
+    ) -> None:
+        knative = (f"https://{self.s.region}-run.googleapis.com/apis/serving.knative.dev/v1/"
+                   f"namespaces/{self.s.project_id}/services")
+        shell = {
+            "apiVersion": "serving.knative.dev/v1",
+            "kind": "Service",
+            "metadata": {
+                "name": resource_id,
+                "labels": dict(labels),
+                "annotations": {
+                    "run.googleapis.com/ingress": "all",
+                    "run.googleapis.com/iap-enabled": "true",
+                    "run.googleapis.com/launch-stage": "BETA",
+                },
+            },
+            "spec": {
+                "template": {
+                    "metadata": {
+                        "annotations": {
+                            "autoscaling.knative.dev/minScale": "0",
+                            "autoscaling.knative.dev/maxScale": "1",
+                        }
+                    },
+                    "spec": {
+                        "serviceAccountName": runtime_sa_email,
+                        "containers": [{"image": self.s.prewarm_image}],
+                    },
+                }
+            },
+        }
+        try:
+            await self._call("POST", knative, json=shell)
+        except AlreadyExistsError:
+            pass
+        await self._set_iap_only_invoker(resource_id)
+
     async def deploy_service(self, resource_id: str, manifest_yaml: str, *, exists: bool) -> str:
         body = yaml.safe_load(manifest_yaml)
         knative = (f"https://{self.s.region}-run.googleapis.com/apis/serving.knative.dev/v1/"
@@ -565,15 +614,7 @@ class GcpCloud:
             await self._call("PUT", f"{knative}/{resource_id}", json=body)
         else:
             await self._call("POST", knative, json=body)
-        # Only the IAP service agent may invoke app services (Z3 T18): replace, never append.
-        iap_agent = f"serviceAccount:service-{self.s.project_number}@gcp-sa-iap.iam.gserviceaccount.com"
-        base = f"{RUN2}/{self._svc(resource_id)}"
-
-        def mutate(p: dict) -> bool:
-            others = [b for b in p.get("bindings", []) if b.get("role") != INVOKER]
-            p["bindings"] = others + [{"role": INVOKER, "members": [iap_agent]}]
-            return True
-        await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy", mutate, method_get="GET")
+        await self._set_iap_only_invoker(resource_id)
         deadline = time.monotonic() + 600
         while time.monotonic() < deadline:
             svc = await self._call("GET", f"{knative}/{resource_id}") or {}
@@ -588,10 +629,42 @@ class GcpCloud:
         raise DeployFailedError("service did not become ready within 10 minutes",
                                 await self._safe_service_log_tail(resource_id))
 
-    async def grant_iap_access(self, resource_id: str, *, member: str, role: str) -> None:
+    async def grant_iap_access(self, resource_id: str, *, member: str, role: str) -> bool:
         base = f"{IAP}/projects/{self.s.project_number}/iap_web/cloud_run-{self.s.region}/services/{resource_id}"
-        await self._update_policy(f"{base}:getIamPolicy", f"{base}:setIamPolicy",
-                                  lambda p: _add_member(p, role, member), get_body={})
+        for attempt in range(6):
+            try:
+                return await self._update_policy(
+                    f"{base}:getIamPolicy", f"{base}:setIamPolicy",
+                    lambda p: _add_member(p, role, member), get_body={},
+                )
+            except CloudApiError as exc:
+                # Immediately after prewarm_iap_service POST, IAP registration can take 1-2s.
+                if exc.status == 404 and attempt < 5:
+                    await asyncio.sleep(2)
+                    continue
+                raise
+        return False
+
+    async def wait_iap_edge_ready(self, url: str, *, timeout_s: float = 30.0) -> bool:
+        import requests
+
+        probe_url = f"{url.rstrip('/')}/_vibe/alive"
+        deadline = time.monotonic() + max(0.0, timeout_s)
+        while True:
+            try:
+                resp = await asyncio.to_thread(
+                    requests.get, probe_url, allow_redirects=False, timeout=10
+                )
+                if (
+                    resp.status_code == 302
+                    and resp.headers.get("x-goog-iap-generated-response", "").lower() == "true"
+                ):
+                    return True
+            except Exception:  # noqa: BLE001 - transient DNS/TLS error while route warms up
+                pass
+            if time.monotonic() >= deadline:
+                return False
+            await asyncio.sleep(2)
 
     async def list_services(self, owner_label: str) -> list[dict]:
         out: list[dict] = []

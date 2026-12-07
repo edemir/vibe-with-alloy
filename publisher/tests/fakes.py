@@ -23,7 +23,7 @@ from vibe_publisher.settings import Settings  # noqa: E402
 MUTATING = {
     "upload_object", "delete_object", "create_cluster", "ensure_db_users", "platform_transaction", "tenant_transaction",
     "ensure_service_account", "allow_publisher_on_service_account", "grant_runtime_project_roles",
-    "ensure_managed_folder", "build_image", "deploy_service", "grant_iap_access", "delete_service",
+    "ensure_managed_folder", "prewarm_iap_service", "build_image", "deploy_service", "grant_iap_access", "delete_service",
 }
 
 SETTINGS = Settings(
@@ -38,6 +38,7 @@ SETTINGS = Settings(
     allowed_domains=("acme.com",),
     allowed_audiences=("32555940559.apps.googleusercontent.com",),
     team_share_principal="group:vibe-team@acme.com",
+    iap_propagation_wait_s=0.0,
 )
 
 
@@ -243,6 +244,13 @@ class FakeCloud:
             hook(self)
         return self.services.get(resource_id)
 
+    async def prewarm_iap_service(
+        self, resource_id: str, *, labels: dict[str, str], runtime_sa_email: str
+    ) -> None:
+        self._rec("prewarm_iap_service", resource_id=resource_id, labels=dict(labels),
+                  runtime_sa_email=runtime_sa_email)
+        self.services.setdefault(resource_id, {"name": resource_id, "labels": dict(labels), "url": None})
+
     async def deploy_service(self, resource_id: str, manifest_yaml: str, *, exists: bool) -> str:
         self._rec("deploy_service", resource_id=resource_id, manifest=manifest_yaml, exists=exists)
         if self.fail_deploy_logs is not None:
@@ -252,9 +260,17 @@ class FakeCloud:
         self.services[resource_id] = {"name": resource_id, "labels": doc["metadata"]["labels"], "url": url}
         return url
 
-    async def grant_iap_access(self, resource_id: str, *, member: str, role: str) -> None:
+    async def grant_iap_access(self, resource_id: str, *, member: str, role: str) -> bool:
         self._rec("grant_iap_access", resource_id=resource_id, member=member, role=role)
-        self.iap.setdefault(resource_id, []).append((member, role))
+        bindings = self.iap.setdefault(resource_id, [])
+        if (member, role) in bindings:
+            return False
+        bindings.append((member, role))
+        return True
+
+    async def wait_iap_edge_ready(self, url: str, *, timeout_s: float = 30.0) -> bool:
+        self._rec("wait_iap_edge_ready", url=url, timeout_s=timeout_s)
+        return True
 
     async def list_services(self, owner_label: str) -> list[dict]:
         self._rec("list_services", owner_label=owner_label)

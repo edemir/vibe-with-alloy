@@ -134,6 +134,7 @@ class _Ctx:
     image_digest: str = ""
     manifest: str = ""
     url: str = ""
+    iap_granted_at: float | None = None
     notes: list[str] = field(default_factory=list)
 
 
@@ -307,6 +308,12 @@ class Publisher:
             return {"database": "existing"}
         return {"database": "created"}
 
+    def _desired_iap_members(self, ctx: _Ctx) -> list[str]:
+        members = [f"user:{ctx.caller.email}"]
+        if ctx.req.share is not None:
+            members.append(resolve_share(ctx.req.share, self.settings))
+        return members
+
     # Steps 5-6: per-app identity & storage --------------------------------------
     async def _step_ensure_runtime_identity(self, ctx: _Ctx) -> dict:
         n = ctx.names
@@ -323,6 +330,26 @@ class Publisher:
             n.resource_id, runtime_role=n.db_runtime_role,
             runtime_sa_email=n.runtime_sa_email, db_url_secret=n.db_url_secret,
         )
+        # Pre-warm the IAP-enabled Cloud Run service shell before `build_image` so GFE's IAP
+        # policy propagation runs in parallel with Cloud Build, DB setup, and the real deploy.
+        existing_svc = await self.cloud.get_service(n.resource_id)
+        if existing_svc is not None:
+            assert_owner(existing_svc.get("labels"), ctx.caller)
+        else:
+            await self.cloud.prewarm_iap_service(
+                n.resource_id,
+                labels={
+                    "vibe_owner": n.owner_slug,
+                    "vibe_owner_id": n.owner_label,
+                    "vibe_app": n.app_slug,
+                    "managed_by": "vibe-publisher",
+                },
+                runtime_sa_email=n.runtime_sa_email,
+            )
+        for member in self._desired_iap_members(ctx):
+            for role in ACCESS_ROLES:
+                if await self.cloud.grant_iap_access(n.resource_id, member=member, role=role):
+                    ctx.iap_granted_at = time.monotonic()
         return {}
 
     async def _step_ensure_state_folder(self, ctx: _Ctx) -> dict:
@@ -560,13 +587,22 @@ class Publisher:
 
     async def _step_grant_access(self, ctx: _Ctx) -> dict:
         n = ctx.names
-        members = [f"user:{ctx.caller.email}"]
-        if ctx.req.share is not None:
-            members.append(resolve_share(ctx.req.share, self.settings))
+        members = self._desired_iap_members(ctx)
         for member in members:
             for role in ACCESS_ROLES:
-                await self.cloud.grant_iap_access(n.resource_id, member=member, role=role)
-        return {"shared_with": members}
+                if await self.cloud.grant_iap_access(n.resource_id, member=member, role=role):
+                    ctx.iap_granted_at = time.monotonic()
+        waited_s = 0.0
+        if ctx.iap_granted_at is not None and ctx.url:
+            await self.cloud.wait_iap_edge_ready(ctx.url, timeout_s=30.0)
+            remaining = self.settings.iap_propagation_wait_s - (time.monotonic() - ctx.iap_granted_at)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+                waited_s = round(remaining, 1)
+        out: dict[str, Any] = {"shared_with": members}
+        if waited_s > 0:
+            out["iap_waited_s"] = waited_s
+        return out
 
     # ------------------------------------------------------------------ app admin
     def _names(self, caller: Caller, app: str) -> naming.AppNames:
@@ -593,12 +629,13 @@ class Publisher:
             if labels.get("vibe_owner_id") != caller.owner_label:
                 continue  # defense in depth: never trust the list filter alone
             published = labels.get("vibe_published")
+            if not published:
+                continue  # ignore pre-warmed IAP shells that never completed deploy
             stale = False
-            if published:
-                try:
-                    stale = (today - dt.date.fromisoformat(published)).days > STALE_AFTER_DAYS
-                except ValueError:
-                    published = None
+            try:
+                stale = (today - dt.date.fromisoformat(published)).days > STALE_AFTER_DAYS
+            except ValueError:
+                published = None
             apps.append({"app": labels.get("vibe_app"), "resource": svc.get("name"),
                          "url": svc.get("url"), "published": published, "stale": stale})
         return sorted(apps, key=lambda a: a["app"] or "")

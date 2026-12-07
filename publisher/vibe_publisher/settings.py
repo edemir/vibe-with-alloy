@@ -18,6 +18,11 @@ BUILDPACKS_BUILDER = (
     "gcr.io/buildpacks/builder@sha256:0b2f3fcd8108f1a3a5f5d6bbf7fa49fbf139e35da937ad1827c7e91eb91673f3"
 )
 PACK_IMAGE = "gcr.io/k8s-skaffold/pack@sha256:221c0c0d9a90f46f108bb888a1da9e99c82ff631e8b1c63b0223ea951752bd53"
+PREWARM_IMAGE = (
+    "us-docker.pkg.dev/cloudrun/container/hello"
+    "@sha256:f0cb0a4216c925e3175e5b9e55e46e1761845adcd1e92222fc249cb404260afc"
+)
+DEFAULT_IAP_PROPAGATION_WAIT_S = 135.0
 DIGEST_RE = re.compile(r"@sha256:[0-9a-f]{64}$")
 
 
@@ -50,6 +55,10 @@ class Settings:
     proxy_image: str = PROXY_IMAGE
     buildpacks_builder: str = BUILDPACKS_BUILDER
     pack_image: str = PACK_IMAGE
+    prewarm_image: str = PREWARM_IMAGE
+    # Minimum time after a new IAP IAM grant before returning the app URL to the user
+    # (overlapped with build_image + migrations + deploy via early IAP pre-warming).
+    iap_propagation_wait_s: float = DEFAULT_IAP_PROPAGATION_WAIT_S
 
     @property
     def publisher_db_user(self) -> str:
@@ -63,6 +72,8 @@ class Settings:
         domains = _csv(env.get("VIBE_ALLOWED_DOMAINS", ""))
         if not domains:
             raise RuntimeError("VIBE_ALLOWED_DOMAINS must list at least one company email domain")
+        raw_iap_wait = env.get("VIBE_IAP_PROPAGATION_WAIT_S", "").strip()
+        iap_wait = float(raw_iap_wait) if raw_iap_wait else DEFAULT_IAP_PROPAGATION_WAIT_S
         return cls(
             project_id=env["VIBE_PROJECT_ID"],
             project_number=env["VIBE_PROJECT_NUMBER"],
@@ -79,4 +90,6 @@ class Settings:
             proxy_image=_pinned("VIBE_PROXY_IMAGE", env.get("VIBE_PROXY_IMAGE", PROXY_IMAGE)),
             buildpacks_builder=_pinned("VIBE_BUILDPACKS_BUILDER", env.get("VIBE_BUILDPACKS_BUILDER", BUILDPACKS_BUILDER)),
             pack_image=_pinned("VIBE_PACK_IMAGE", env.get("VIBE_PACK_IMAGE", PACK_IMAGE)),
+            prewarm_image=_pinned("VIBE_PREWARM_IMAGE", env.get("VIBE_PREWARM_IMAGE", PREWARM_IMAGE)),
+            iap_propagation_wait_s=max(0.0, iap_wait),
         )

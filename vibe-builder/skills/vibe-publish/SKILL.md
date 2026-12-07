@@ -41,7 +41,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    - On `status: "error"` (HTTP 422), read `details` in `/tmp/publish.ndjson` — it includes policy violations, SQL errors, or the **build / startup log tail** — fix the code, repackage, and re-run dry-run.
    - After `dry_run_ok`, tell the user briefly you're starting the publish (~1–2 minutes), mint a fresh `T`, and run the same `POST /v1/publish` without `dry_run=true` (piped through `tee /tmp/publish.ndjson | jq --unbuffered -r '.message // .error // .detail.error // .detail // empty'` so the user sees live plain-English progress of each stage).
 5. **Report, share, and debug:**
-   - Share the live URL and note: *"Company sign-in can take about a minute to activate — open it in the browser signed into your `@<company>` account."*
+   - Share the live URL and remind the user to open it in the browser signed into their `@<company>` account (`vibe-publisher` pre-warms company sign-in during the build and waits until activation completes before returning the URL).
    - Share on request (additive): `-F share=team` during publish, or `curl -sf -H "Authorization: Bearer $T" -H "Content-Type: application/json" -d '{"share":"team"}' "$PUB/v1/apps/<app>/share"` (or `"user:bob@<domain>"`).
    - Live logs: `GET $PUB/v1/apps/<app>/logs?since_minutes=15` (owner-only; summarize app errors in plain language, skipping platform startup lines).
    - List / inspect / unpublish: `GET /v1/apps`, `GET /v1/apps/<app>`, `POST /v1/apps/<app>/unpublish` (keeps the database and files intact).
