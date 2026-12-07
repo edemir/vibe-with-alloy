@@ -57,7 +57,7 @@ DESTRUCTIVE_SQL_PATTERNS = [
      "PUBLIC_GCS_LEAK: Never expose GCS objects publicly (`make_public`/`allUsers`); gate delivery behind IAP + PostgreSQL RLS."),
     (re.compile(r"\balloydb_ai_nl\b", re.I),
      "LEGACY_NL_EXT: Prefer AlloyDB `QueryData` with declarative Context Sets (`templates`, `facets`, `value_searches`) over legacy `alloydb_ai_nl`."),
-    (re.compile(r"(sqlite3\.connect|better-sqlite3|new\s+Database|new\s+PGlite)\s*\([^)\n]*(VIBE_UPLOADS_DIR|/data/uploads)", re.I),
+    (re.compile(r"(sqlite3\.connect|aiosqlite\.connect|better-sqlite3|new\s+Database|new\s+PGlite)\s*\([^)\n]*(VIBE_UPLOADS_DIR|uploads_dir|uploadsDir|/data/uploads)", re.I),
      "GCSFUSE_DB_LOCK_TRAP: Never open SQLite or PGlite on `$VIBE_UPLOADS_DIR` (`/data/uploads`); Cloud Storage FUSE has no file locking. Use `DATABASE_URL` in cloud mode."),
     (re.compile(
         r"(express\.static|StaticFiles\s*\(|fastifyStatic|serveStatic|http\.FileServer)\s*\(?[^;\n]{0,160}"
@@ -328,6 +328,12 @@ BUILDPACK_MARKERS = (
 )
 
 
+_SQLITE_USAGE_RE = re.compile(
+    r"\b(sqlite3\.connect|aiosqlite\.connect|better-sqlite3|sql\.js)\b", re.I
+)
+_SQLITE_MAGIC = b"SQLite format 3\x00"
+
+
 def lint_bundle(bundle_root: Path) -> list[str]:
     """Server-side gate for an uploaded source bundle (enforced before any provisioning)."""
     errors: list[str] = []
@@ -339,6 +345,47 @@ def lint_bundle(bundle_root: Path) -> list[str]:
             "(Node), `requirements.txt`/`pyproject.toml` (Python), or `go.mod`, or add a `Dockerfile`."
         )
     errors.extend(lint_source_tree(bundle_root, strict=True))
+
+    sqlite_files: list[str] = []
+    sqlite_sources: list[str] = []
+    has_database_url = False
+    for path in sorted(bundle_root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(bundle_root)
+        if set(rel.parts) & STRICT_SKIP_SOURCE_DIRS:
+            continue
+        if path.suffix.lower() in {".sqlite", ".sqlite3"}:
+            sqlite_files.append(str(rel))
+            continue
+        if path.suffix.lower() == ".db":
+            try:
+                with path.open("rb") as fh:
+                    if fh.read(len(_SQLITE_MAGIC)) == _SQLITE_MAGIC:
+                        sqlite_files.append(str(rel))
+                        continue
+            except OSError:
+                pass
+        if path.suffix in {".py", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".jsx"}:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if "DATABASE_URL" in text:
+                has_database_url = True
+            if _SQLITE_USAGE_RE.search(text):
+                sqlite_sources.append(str(rel))
+
+    if sqlite_files:
+        errors.append(
+            f"SQLITE_BINARY_IN_BUNDLE: Remove local SQLite database file(s) ({', '.join(sqlite_files[:5])}) "
+            "before publishing (exclude `data/` or `*.db`); port the schema to `migrations/0001_init.sql` "
+            "and optionally export rows to `seed/<table>.jsonl`."
+        )
+    if sqlite_sources and not has_database_url:
+        errors.append(
+            f"UNPORTED_SQLITE_APP: Found SQLite usage in {', '.join(sqlite_sources[:5])} without `DATABASE_URL`. "
+            "Cloud Run's local filesystem is ephemeral (writes are lost on restart). Keep SQLite for local "
+            "mode if desired, port the schema to `migrations/0001_init.sql`, and connect via `DATABASE_URL` "
+            "when `VIBE_MODE == 'cloud'`."
+        )
     return errors
 
 

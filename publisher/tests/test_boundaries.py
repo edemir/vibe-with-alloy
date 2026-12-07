@@ -190,6 +190,35 @@ class LintTests(unittest.TestCase):
             "notes": "private",
         })
 
+    def test_sqlite_guardrails_reject_unported_and_allow_dual_mode(self):
+        # Raw unported SQLite app without DATABASE_URL -> rejected
+        errs = lint.lint_bundle(self._tree({
+            "requirements.txt": "fastapi\n",
+            "main.py": "import sqlite3\nconn = sqlite3.connect('shelf.db')\n",
+        }))
+        self.assertTrue(any("UNPORTED_SQLITE_APP" in e for e in errs), errs)
+
+        # SQLite opened on UPLOADS_DIR -> rejected with GCSFUSE_DB_LOCK_TRAP
+        errs = lint.lint_bundle(self._tree({
+            "requirements.txt": "fastapi\n",
+            "main.py": "import os, sqlite3\nUPLOADS_DIR = os.environ['VIBE_UPLOADS_DIR']\nconn = sqlite3.connect(UPLOADS_DIR + '/x.db')\nurl = os.environ['DATABASE_URL']\n",
+        }))
+        self.assertTrue(any("GCSFUSE_DB_LOCK_TRAP" in e for e in errs), errs)
+
+        # Local SQLite database binary bundled -> rejected
+        tree = self._tree({"requirements.txt": "fastapi\n", "main.py": "x = 'DATABASE_URL'\n"})
+        (tree / "shelf.db").write_bytes(b"SQLite format 3\x00" + b"\x00" * 64)
+        errs = lint.lint_bundle(tree)
+        self.assertTrue(any("SQLITE_BINARY_IN_BUNDLE" in e for e in errs), errs)
+
+        # Dual-mode app (SQLite locally + DATABASE_URL in cloud, no .db binary) -> allowed
+        errs = lint.lint_bundle(self._tree({
+            "requirements.txt": "fastapi\npsycopg[binary]\n",
+            "Procfile": "web: uvicorn main:app --host 0.0.0.0 --port $PORT\n",
+            "main.py": "import os, sqlite3\nif os.environ.get('VIBE_MODE') == 'cloud':\n    url = os.environ['DATABASE_URL']\nelse:\n    sqlite3.connect('./data/shelf.db')\n",
+        }))
+        self.assertEqual(errs, [])
+
 
 class RenderTests(unittest.TestCase):
     def setUp(self):
@@ -303,6 +332,17 @@ class RenderTests(unittest.TestCase):
         url = asyncio.run(adapter.deploy_service(self.names.resource_id, manifest, exists=True))
         self.assertEqual(url, "https://x.a.run.app")
         self.assertEqual(put_bodies[0]["metadata"]["resourceVersion"], "rv-42")
+
+    def test_transient_db_connect_error_classification(self):
+        InvalidAuthorizationSpecificationError = type("InvalidAuthorizationSpecificationError", (Exception,), {})
+        CannotConnectNowError = type("CannotConnectNowError", (Exception,), {})
+        PostgresSyntaxError = type("PostgresSyntaxError", (Exception,), {})
+        self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(InvalidAuthorizationSpecificationError("iam")))
+        self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(CannotConnectNowError("starting")))
+        self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(ConnectionRefusedError("5433")))
+        self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(TimeoutError("timeout")))
+        self.assertFalse(gcp.GcpCloud._is_transient_db_connect_error(PostgresSyntaxError("syntax")))
+        self.assertFalse(gcp.GcpCloud._is_transient_db_connect_error(ValueError("bad")))
 
 
 if __name__ == "__main__":

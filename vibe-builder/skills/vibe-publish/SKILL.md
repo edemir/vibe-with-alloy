@@ -27,7 +27,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    - `GET /_vibe/alive` returns 200 from memory with zero SQL; no timer/cron SQL pingers.
    - Every DB request runs in a transaction starting with `SELECT set_config('app.iap_user_email', $1, true)` from `X-Goog-Authenticated-User-Email` (`VIBE_LOCAL_USER` locally).
    - Read/write uploaded files in `VIBE_UPLOADS_DIR` (`./data/uploads` locally; private mounted folder `/data/uploads` in cloud — never put SQLite/PGlite on `VIBE_UPLOADS_DIR`).
-   - **Dockerfile is optional:** `package.json` (with `"start"`), `requirements.txt`/`pyproject.toml` (`main.py`/`app.py` or `Procfile`), or `go.mod` builds automatically via buildpacks. Copy `assets/Dockerfile.node` or `assets/Dockerfile.python` only when custom system packages are needed.
+   - **Dockerfile is optional:** `package.json` (with `"start"`), `requirements.txt`/`pyproject.toml` (with `Procfile`, e.g. `web: uvicorn main:app --host 0.0.0.0 --port $PORT`, or `gunicorn` + `main.py`/`app.py`), or `go.mod` builds automatically via buildpacks. Copy `assets/Dockerfile.node` or `assets/Dockerfile.python` only when custom system packages are needed.
 4. **Package, dry-run, and publish** (exclude `.git`, `node_modules`, `.venv`, `data/`, `.env*`, local DB files; add `seed/<table>.jsonl` + `-F import=seed` only if the user explicitly opts in to importing local rows):
    ```bash
    COPYFILE_DISABLE=1 tar czf /tmp/app.tgz --exclude-vcs --exclude=node_modules --exclude=.venv --exclude=data --exclude='.env*' .
@@ -38,7 +38,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    - Friendly names (`"Team Tracker"`) are normalized automatically (`team-tracker`).
    - Inspect the `dry_run_ok` event's `tables` map (`private` vs `shared`) and `notes`; if any table is `shared`, confirm with the user that all app users should see those rows.
    - On `status: "error"` (HTTP 422), read `details` — it includes policy violations, SQL errors, or the **Cloud Build / container startup log tail** — fix the code, repackage, and re-run dry-run.
-   - After `dry_run_ok`, mint a fresh `T` and run the same `POST /v1/publish` without `dry_run=true`.
+   - After `dry_run_ok`, mint a fresh `T` and run the same `POST /v1/publish` without `dry_run=true` (first publish of a new app takes ~5–6 minutes while its team database initializes and streams `waiting` heartbeats; updates take ~1 minute).
 5. **Report, share, and debug:**
    - Share the live URL and note: *"Company sign-in can take about a minute to activate — open it in the browser signed into your `@<company>` account."*
    - Share on request: `-F share=team` or `POST $PUB/v1/apps/<app>/share -d '{"share":"user:bob@<domain>"}'`.

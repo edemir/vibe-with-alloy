@@ -309,27 +309,53 @@ class GcpCloud:
             except AlreadyExistsError:
                 pass
 
+    _db_connect_timeout_s: float = 420.0
+    _db_connect_retry_delay_s: float = 5.0
+
+    @staticmethod
+    def _is_transient_db_connect_error(exc: BaseException) -> bool:
+        if isinstance(exc, (ConnectionRefusedError, TimeoutError, OSError)):
+            return True
+        return type(exc).__name__ in {
+            "InvalidAuthorizationSpecificationError",
+            "CannotConnectNowError",
+            "RefreshError",
+        }
+
     async def _run_statements(self, resource_id: str, user: str, credentials: Any,
                               statements: Sequence[Statement]) -> list[list[dict]]:
         from google.cloud.alloydbconnector import AsyncConnector
 
         uri = f"{self._cluster(resource_id)}/instances/primary"
-        out: list[list[dict]] = []
-        async with AsyncConnector(credentials=credentials, enable_iam_auth=True, ip_type="PSC",
-                                  refresh_strategy="lazy") as connector:
-            conn = await connector.connect(uri, "asyncpg", user=user, db="postgres")
-            try:
-                async with conn.transaction():
-                    for sql, args in statements:
-                        head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
-                        if args or head in {"SELECT", "WITH"}:
-                            out.append([dict(r) for r in await conn.fetch(sql, *args)])
-                        else:  # simple-query protocol: multi-statement scripts allowed
-                            await conn.execute(sql)
-                            out.append([])
-            finally:
-                await conn.close()
-        return out
+        deadline = time.monotonic() + self._db_connect_timeout_s
+        delay = self._db_connect_retry_delay_s
+        while True:
+            # Brand-new AlloyDB Express clusters return READY in ~7s, then take ~4-5 min to
+            # finish applying alloydb.iam_authentication=on (briefly returning IAM auth errors
+            # and ConnectionRefusedError during restart). Retry connect only — never a txn.
+            async with AsyncConnector(credentials=credentials, enable_iam_auth=True, ip_type="PSC",
+                                      refresh_strategy="lazy") as connector:
+                try:
+                    conn = await connector.connect(uri, "asyncpg", user=user, db="postgres")
+                except Exception as exc:
+                    if not self._is_transient_db_connect_error(exc) or time.monotonic() >= deadline:
+                        raise
+                else:
+                    out: list[list[dict]] = []
+                    try:
+                        async with conn.transaction():
+                            for sql, args in statements:
+                                head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
+                                if args or head in {"SELECT", "WITH"}:
+                                    out.append([dict(r) for r in await conn.fetch(sql, *args)])
+                                else:  # simple-query protocol: multi-statement scripts allowed
+                                    await conn.execute(sql)
+                                    out.append([])
+                    finally:
+                        await conn.close()
+                    return out
+            await asyncio.sleep(delay)
+            delay = min(delay * 1.25, 10.0)
 
     async def platform_transaction(self, resource_id: str, statements: Sequence[Statement]) -> list[list[dict]]:
         return await self._run_statements(resource_id, self.s.publisher_db_user, self.creds, statements)

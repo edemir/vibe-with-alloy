@@ -14,6 +14,7 @@ Ordering is a security property (Z3 T16, coupled to `PIPELINE_STEPS`):
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass, field
 import datetime as dt
 import hashlib
@@ -23,6 +24,7 @@ from pathlib import Path
 import re
 import secrets
 import tempfile
+import time
 from typing import Any, AsyncIterator, Callable
 
 from . import lint, naming, uploads
@@ -185,7 +187,18 @@ class Publisher:
                 for step in PIPELINE_STEPS:
                     current = step
                     yield _event(step, "start")
-                    result = await getattr(self, f"_step_{step}")(ctx)
+                    started = time.monotonic()
+                    task = asyncio.create_task(getattr(self, f"_step_{step}")(ctx))
+                    try:
+                        while not task.done():
+                            done, _ = await asyncio.wait({task}, timeout=30.0)
+                            if not done:
+                                yield _event(step, "waiting", elapsed_s=int(time.monotonic() - started))
+                        result = task.result()
+                    except BaseException:
+                        if not task.done():
+                            task.cancel()
+                        raise
                     yield _event(step, "ok", **(result or {}))
                     if req.dry_run and step == DRY_RUN_LAST_STEP:
                         yield {"status": "dry_run_ok", "app": names.app_slug,
