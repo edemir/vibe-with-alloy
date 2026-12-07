@@ -59,7 +59,13 @@ Fetch bundled domain-neutral references via `get_skill_resources` as needed:
    - `"value_searches"`: `pg_trgm` or vector queries mapping informal user phrases/aliases to canonical stored column values.
    - Execute all `QueryData` SQL inside an RLS-scoped transaction (`SELECT set_config('app.iap_user_email', $1, true)`).
 4. **External Object Hygiene & Idempotency:** Forbid `BYTEA` or base64 columns for binary files (`> 64 KB`). Enforce a natural idempotency constraint (e.g., `UNIQUE (scope_id, params_sha256)`), claim async work with `FOR UPDATE SKIP LOCKED`, and filter reads with `WHERE status = 'READY'`.
-5. **Express Columnar Cap (`400 MB`):** Never call `google_columnar_engine_add()` on `USING iceberg` tables in AlloyDB Express; rely on partition pruning (`WHERE dt_day >= CURRENT_DATE - 7`) and reserve columnar caching for hot local tables.
+5. **Embedding Model Dimensionality (Never Mismatch Column & Model):**
+   Match the `vector(N)` column and cast to the model's actual output dimension — a mismatch raises a runtime PostgreSQL error (`expected N dimensions, not M`) and breaks semantic search:
+   - `gemini-embedding-001` → **`vector(3072)`** by default (supports ScaNN with `quantizer = 'sq8'`). Only use `vector(768)` if you explicitly configure `output_dimensionality = 768` on the model/SDK call (and re-normalize for `gemini-embedding-001`).
+   - `text-embedding-005` → **`vector(768)`**.
+   - `multimodalembedding@001` → **`vector(1408)`**.
+   - Never silently swallow embedding or vector-query exceptions into a keyword-only fallback without logging the error loudly.
+6. **Express Columnar Cap (`400 MB`):** Never call `google_columnar_engine_add()` on `USING iceberg` tables in AlloyDB Express; rely on partition pruning (`WHERE dt_day >= CURRENT_DATE - 7`) and reserve columnar caching for hot local tables.
 
 ---
 

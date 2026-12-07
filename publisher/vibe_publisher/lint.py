@@ -51,6 +51,8 @@ DESTRUCTIVE_SQL_PATTERNS = [
      "UNSUPPORTED_GRAPH_EXT: Apache AGE and SQL/PGQ GRAPH_TABLE are unavailable on AlloyDB; use PG18 WITH RECURSIVE ... SEARCH / CYCLE + ltree."),
     (re.compile(r"<@>[^\n;]{1,80}\bDESC\b", re.I),
      "BM25_SIGN_BUG: pg_textsearch `<@>` returns negative BM25 scores; order `ASC` (with `< 0` predicate), never `DESC`."),
+    (re.compile(r"embedding\s*\([^;\n]*['\"]gemini-embedding-001['\"][^;\n]*\)\s*::\s*vector\s*\(\s*768\s*\)", re.I),
+     "EMBEDDING_DIM_MISMATCH: `gemini-embedding-001` returns 3072 dimensions by default; use `vector(3072)` (or switch to `text-embedding-005` for `vector(768)`)."),
     (re.compile(r"(\b[a-z_][a-z0-9_]*\s+BYTEA\b|data:[a-z0-9.+-]+/[a-z0-9.+-]+;base64,)", re.I),
      "BLOB_IN_EXPRESS_TRAP: Never store binary payloads (`BYTEA` or base64 data URIs) inside Express's 20GB cap; store objects in GCS (`$VIBE_STATE_FOLDER/assets/`) and persist `gcs_uri TEXT`."),
     (re.compile(r"(\.make_public\s*\(|entity\s*=\s*['\"]allUsers['\"])", re.I),

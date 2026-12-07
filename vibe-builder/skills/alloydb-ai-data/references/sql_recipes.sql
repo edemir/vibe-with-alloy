@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS reference_documents (
     is_active     BOOLEAN NOT NULL DEFAULT TRUE,
     effective_dt  DATE NOT NULL,
     body_text     TEXT NOT NULL,
-    embedding     vector(768) NOT NULL
+    embedding     vector(3072) NOT NULL  -- `gemini-embedding-001` outputs 3072d by default (`text-embedding-005` = 768d)
 );
 
 -- Quantized ScaNN index (4.5x smaller RAM than HNSW; for 2k-10k growing tables,
@@ -46,7 +46,7 @@ CREATE INDEX IF NOT EXISTS idx_ref_docs_filter
 
 -- Stage 1 (Prune) -> Stage 2 (Batched AI Evaluation & Synthesis) ($1 = input_text, $2 = category):
 WITH query_vec AS MATERIALIZED (
-    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(768) AS vec
+    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(3072) AS vec
 ),
 top_candidates AS (
     SELECT doc_id, body_text, effective_dt,
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS small_reference_items (
     domain_scope  TEXT NOT NULL,
     is_approved   BOOLEAN NOT NULL DEFAULT TRUE,
     content_text  TEXT NOT NULL,
-    embedding     vector(768) NOT NULL
+    embedding     vector(3072) NOT NULL  -- `gemini-embedding-001` = 3072d (`text-embedding-005` = 768d)
 );
 
 -- Standard B-tree ONLY (<2ms exact `<=>` scan with 100% recall on <2,000 rows):
@@ -88,7 +88,7 @@ CREATE INDEX IF NOT EXISTS idx_small_ref_scope
     ON small_reference_items (domain_scope, is_approved);
 
 WITH query_vec AS MATERIALIZED (
-    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(768) AS vec
+    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(3072) AS vec
 )
 SELECT item_id, content_text,
        1.0 - (embedding <=> (SELECT vec FROM query_vec)) AS exact_cosine_similarity
@@ -108,7 +108,7 @@ CREATE TABLE IF NOT EXISTS indexed_events (
     occurred_at   TIMESTAMPTZ NOT NULL,
     raw_text      TEXT NOT NULL,
     tsv_text      TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', raw_text)) STORED,
-    embedding     vector(768) NOT NULL
+    embedding     vector(3072) NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_scann
@@ -124,7 +124,7 @@ CREATE INDEX IF NOT EXISTS idx_events_rum_ts
     WITH (attach = 'occurred_at', to = 'tsv_text');
 
 WITH q AS MATERIALIZED (
-    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(768) AS vec
+    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(3072) AS vec
 ),
 sem AS (
     SELECT event_id, ROW_NUMBER() OVER (ORDER BY embedding <=> (SELECT vec FROM q)) AS rnk
@@ -198,7 +198,7 @@ SELECT record_id, raw_label, metric_value, entity_id, canonical_name
 WITH candidate_observations AS (
     SELECT o.obs_id, o.entity_id, o.note_text
       FROM entity_observations o
-     ORDER BY o.embedding <=> google_ml.embedding('gemini-embedding-001', $1)::vector(768)
+     ORDER BY o.embedding <=> google_ml.embedding('gemini-embedding-001', $1)::vector(3072)
      LIMIT 50
 ),
 verified_entities AS (
