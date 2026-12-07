@@ -59,6 +59,7 @@ locals {
     "networkconnectivity.googleapis.com",
     "orgpolicy.googleapis.com",
     "run.googleapis.com",
+    "secretmanager.googleapis.com",
     "servicenetworking.googleapis.com",
     "storage.googleapis.com",
   ]
@@ -278,6 +279,7 @@ resource "google_project_iam_member" "publisher_roles" {
     "roles/logging.logWriter",
     "roles/logging.viewer",
     "roles/dns.admin",
+    "roles/secretmanager.admin",
   ])
   project = var.project_id
   role    = each.value

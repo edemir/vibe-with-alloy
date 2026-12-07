@@ -510,9 +510,14 @@ def verify_theorem_3_vpc_psc_isolation() -> TheoremReport:
     tmpl_ann = svc_doc["spec"]["template"]["metadata"]["annotations"]
     prx_args = svc_doc["spec"]["template"]["spec"]["containers"][1]["args"]
 
+    svc_name = svc_doc["metadata"]["name"]
+    app_env = svc_doc["spec"]["template"]["spec"]["containers"][0]["env"]
+    db_entry = next((e for e in app_env if e.get("name") == "DATABASE_URL"), {})
+    db_secret_name = ((db_entry.get("valueFrom") or {}).get("secretKeyRef") or {}).get("name")
+
     live_vpc_private_only = tmpl_ann.get("run.googleapis.com/vpc-access-egress") == "private-ranges-only"
     live_proxy_loopback = "--address=127.0.0.1" in prx_args
-    live_psc_authn_flags = ("--psc" in prx_args) and ("--auto-iam-authn" in prx_args)
+    live_psc_authn_flags = ("--psc" in prx_args) and (db_secret_name == f"{svc_name}--db-url")
 
     def check_network(enable_psc_iam_mtls: bool, inject_single_fault: bool) -> z3.CheckSatResult:
         s = z3.Solver()
@@ -896,7 +901,7 @@ def verify_theorem_5_connection_cap() -> TheoremReport:
 
     svc_doc = _render_sample_service_doc()
     tmpl_max_scale = int(svc_doc["spec"]["template"]["metadata"]["annotations"]["autoscaling.knative.dev/maxScale"])
-    app_env = {e["name"]: e["value"] for e in svc_doc["spec"]["template"]["spec"]["containers"][0]["env"]}
+    app_env = {e["name"]: e.get("value", "") for e in svc_doc["spec"]["template"]["spec"]["containers"][0]["env"]}
     tmpl_pool_max = int(app_env["VIBE_DB_POOL_MAX"])
     roles_sql = PUBLISHER_ROLES_SQL_PATH.read_text(encoding="utf-8")
     has_role_limit_120 = "ALTER ROLE __RUNTIME_ROLE__ CONNECTION LIMIT 120;" in roles_sql
@@ -969,7 +974,7 @@ def verify_theorem_6_scale_to_zero_liveness() -> TheoremReport:
     svc_doc = _render_sample_service_doc()
     tmpl_min_scale = int(svc_doc["spec"]["template"]["metadata"]["annotations"]["autoscaling.knative.dev/minScale"])
     app_c = svc_doc["spec"]["template"]["spec"]["containers"][0]
-    app_env = {e["name"]: e["value"] for e in app_c["env"]}
+    app_env = {e["name"]: e.get("value", "") for e in app_c["env"]}
     tmpl_pool_min = int(app_env["VIBE_DB_POOL_MIN"])
     probe_is_shallow = app_c["startupProbe"]["httpGet"]["path"] == "/_vibe/alive"
 
@@ -2009,10 +2014,16 @@ def verify_theorem_17_migration_privilege_confinement() -> TheoremReport:
     publisher_sql = [s for s in platform_sql if s not in asset_sql and not s.lstrip().startswith("-- ====")]
     migration_sql = GOOD_APP["migrations/0001_init.sql"]
 
+    gcp_src = GCP_ADAPTER_PATH.read_text(encoding="utf-8")
     live_login_superuser = not (
-        tenant and all(naming.RUNTIME_ROLE_RE.match(kw["db_role"]) and kw["db_role"] ==
-                       kw["runtime_sa_email"].removesuffix(".gserviceaccount.com") for kw in tenant)
-        and '(runtime, ["alloydbiamuser"])' in GCP_ADAPTER_PATH.read_text(encoding="utf-8")
+        tenant and all(
+            naming.RUNTIME_ROLE_RE.match(kw["db_role"])
+            and kw["db_role"] == kw["runtime_sa_email"].split("@", 1)[0].replace("-", "_")
+            and kw["db_role"] != "postgres"
+            for kw in tenant
+        )
+        and '"databaseRoles": []' in gcp_src
+        and 'if db_role != expected_role or db_role == "postgres":' in gcp_src
     )
     live_platform_touches_tenant = any(
         re.search(r"\bpublic\.|\bitems\b", s) for s in publisher_sql

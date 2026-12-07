@@ -9,14 +9,15 @@ Housing Project before production use (see publisher/README.md, "Live E2E").
 from __future__ import annotations
 
 import asyncio
+import base64
 import datetime as dt
 import json
 import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Sequence
-from urllib.parse import quote
+from typing import Any, Callable, Sequence
+from urllib.parse import quote, urlparse
 
 import yaml
 
@@ -26,7 +27,6 @@ from .settings import Settings
 from .uploads import MAX_COMPRESSED_BYTES
 
 CLOUD_PLATFORM = "https://www.googleapis.com/auth/cloud-platform"
-ALLOYDB_LOGIN = "https://www.googleapis.com/auth/alloydb.login"
 ALLOYDB = "https://alloydb.googleapis.com/v1beta"
 IAM = "https://iam.googleapis.com/v1"
 CRM = "https://cloudresourcemanager.googleapis.com/v3"
@@ -37,7 +37,13 @@ RUN2 = "https://run.googleapis.com/v2"
 IAP = "https://iap.googleapis.com/v1"
 LOGGING = "https://logging.googleapis.com/v2"
 DNS = "https://dns.googleapis.com/dns/v1"
+SECRET_MANAGER = "https://secretmanager.googleapis.com/v1"
 INVOKER = "roles/run.invoker"
+
+
+def _gen_db_password() -> str:
+    """256-bit URL-safe password meeting AlloyDB's complexity policy (no percent-encoding needed)."""
+    return f"vA1-{secrets.token_hex(24)}_9z"
 
 
 class CloudApiError(RuntimeError):
@@ -214,6 +220,45 @@ class GcpCloud:
             )
         return await asyncio.to_thread(_sign)
 
+    # ------------------------------------------------------------------ Secret Manager
+    def _secret(self, secret_id: str) -> str:
+        return f"projects/{self.s.project_id}/secrets/{secret_id}"
+
+    async def _read_secret(self, secret_id: str) -> str | None:
+        resp = await self._call("GET", f"{SECRET_MANAGER}/{self._secret(secret_id)}/versions/latest:access",
+                                ok404=True)
+        if not resp:
+            return None
+        raw = ((resp.get("payload") or {}).get("data")) or ""
+        return base64.b64decode(raw).decode("utf-8")
+
+    async def _ensure_secret(
+        self, secret_id: str, value_factory: Callable[[], str], *,
+        accessor_member: str | None = None, labels: dict[str, str] | None = None,
+    ) -> str:
+        base = f"{SECRET_MANAGER}/projects/{self.s.project_id}/secrets"
+        try:
+            body: dict[str, Any] = {"replication": {"automatic": {}}}
+            if labels:
+                body["labels"] = labels
+            await self._call("POST", f"{base}?secretId={_q(secret_id)}", json=body)
+        except AlreadyExistsError:
+            pass
+        val = await self._read_secret(secret_id)
+        if val is None:
+            val = value_factory()
+            encoded = base64.b64encode(val.encode("utf-8")).decode("ascii")
+            await self._call("POST", f"{SECRET_MANAGER}/{self._secret(secret_id)}:addVersion",
+                             json={"payload": {"data": encoded}})
+        if accessor_member:
+            sec = f"{SECRET_MANAGER}/{self._secret(secret_id)}"
+            await self._update_policy(
+                f"{sec}:getIamPolicy", f"{sec}:setIamPolicy",
+                lambda p: _add_member(p, "roles/secretmanager.secretAccessor", accessor_member),
+                method_get="GET",
+            )
+        return val
+
     # ------------------------------------------------------------------ AlloyDB Express
     def _cluster(self, rid: str) -> str:
         return f"{self.parent}/clusters/{rid}"
@@ -223,12 +268,13 @@ class GcpCloud:
         return None if c is None else {"name": resource_id, "labels": c.get("labels") or {}}
 
     async def create_cluster(self, resource_id: str, labels: dict[str, str]) -> None:
+        # Publisher-only admin password (never granted to any runtime SA).
+        admin_pw = await self._ensure_secret(f"{resource_id}--db-admin", _gen_db_password, labels=labels)
         cluster = {
             "databaseVersion": "POSTGRES_18",
             "expressConfig": {"enabled": True},
             "pscConfig": {"pscEnabled": True},
-            # Required by the API; never stored or used (IAM database auth only).
-            "initialUser": {"password": secrets.token_urlsafe(32)},
+            "initialUser": {"password": admin_pw},
             "labels": labels,
         }
         op = await self._call("POST", f"{ALLOYDB}/{self.parent}/clusters?clusterId={resource_id}", json=cluster)
@@ -237,8 +283,9 @@ class GcpCloud:
             "instanceType": "PRIMARY",
             "availabilityType": "ZONAL",
             "machineConfig": {"cpuCount": 1},
+            # Omit alloydb.iam_authentication: Express warm-pool instances take 2-5 min to SIGHUP
+            # that flag, whereas built-in users over mTLS PSC work immediately once PSC is ACTIVE.
             "databaseFlags": {
-                "alloydb.iam_authentication": "on",
                 "google_ml_integration.enable_model_support": "on",
                 "google_ml_integration.enable_ai_query_engine": "on",
             },
@@ -258,7 +305,7 @@ class GcpCloud:
             await self._wait(op or {}, ALLOYDB)
         except AlreadyExistsError:
             pass
-        await self._ensure_psc_dns(resource_id)
+        # PSC activates asynchronously (~40s) while build_image runs; _run_statements ensures DNS.
 
     async def _ensure_psc_dns(self, resource_id: str) -> None:
         """Waits for AlloyDB auto-PSC endpoint IP and writes the private A record for `pscDnsName`."""
@@ -294,49 +341,53 @@ class GcpCloud:
             except AlreadyExistsError:
                 pass
 
-    async def ensure_db_users(self, resource_id: str, *, superuser: str, runtime: str) -> None:
-        await self._ensure_psc_dns(resource_id)
+    async def ensure_db_users(
+        self, resource_id: str, *, runtime_role: str, runtime_sa_email: str, db_url_secret: str
+    ) -> None:
+        db_url = await self._ensure_secret(
+            db_url_secret,
+            lambda: f"postgresql://{runtime_role}:{_gen_db_password()}@127.0.0.1:5432/postgres?connect_timeout=35",
+            accessor_member=f"serviceAccount:{runtime_sa_email}",
+        )
+        runtime_pw = urlparse(db_url).password or ""
         base = f"{ALLOYDB}/{self._cluster(resource_id)}/users"
-        for user, roles in (
-            (superuser, ["alloydbiamuser", "alloydbsuperuser"]),
-            (runtime, ["alloydbiamuser"]),
-        ):
-            if await self._call("GET", f"{base}/{_q(user)}", ok404=True) is not None:
-                continue
+        if await self._call("GET", f"{base}/{_q(runtime_role)}", ok404=True) is None:
             try:
-                await self._call("POST", f"{base}?userId={_q(user)}",
-                                 json={"userType": "ALLOYDB_IAM_USER", "databaseRoles": roles})
+                await self._call("POST", f"{base}?userId={_q(runtime_role)}", json={
+                    "userType": "ALLOYDB_BUILT_IN",
+                    "password": runtime_pw,
+                    "databaseRoles": [],
+                })
             except AlreadyExistsError:
                 pass
 
-    _db_connect_timeout_s: float = 420.0
-    _db_connect_retry_delay_s: float = 5.0
+    _db_connect_timeout_s: float = 180.0
+    _db_connect_retry_delay_s: float = 3.0
 
     @staticmethod
     def _is_transient_db_connect_error(exc: BaseException) -> bool:
         if isinstance(exc, (ConnectionRefusedError, TimeoutError, OSError)):
             return True
         return type(exc).__name__ in {
-            "InvalidAuthorizationSpecificationError",
             "CannotConnectNowError",
             "RefreshError",
         }
 
-    async def _run_statements(self, resource_id: str, user: str, credentials: Any,
+    async def _run_statements(self, resource_id: str, user: str, password: str,
                               statements: Sequence[Statement]) -> list[list[dict]]:
         from google.cloud.alloydbconnector import AsyncConnector
 
+        await self._ensure_psc_dns(resource_id)
         uri = f"{self._cluster(resource_id)}/instances/primary"
         deadline = time.monotonic() + self._db_connect_timeout_s
         delay = self._db_connect_retry_delay_s
         while True:
-            # Brand-new AlloyDB Express clusters return READY in ~7s, then take ~4-5 min to
-            # finish applying alloydb.iam_authentication=on (briefly returning IAM auth errors
-            # and ConnectionRefusedError during restart). Retry connect only — never a txn.
-            async with AsyncConnector(credentials=credentials, enable_iam_auth=True, ip_type="PSC",
+            # Retry transient connect errors (fresh private DNS propagation / Express cold wake)
+            # before opening any transaction; never retry SQL execution.
+            async with AsyncConnector(credentials=self.creds, enable_iam_auth=False, ip_type="PSC",
                                       refresh_strategy="lazy") as connector:
                 try:
-                    conn = await connector.connect(uri, "asyncpg", user=user, db="postgres")
+                    conn = await connector.connect(uri, "asyncpg", user=user, password=password, db="postgres")
                 except Exception as exc:
                     if not self._is_transient_db_connect_error(exc) or time.monotonic() >= deadline:
                         raise
@@ -358,19 +409,21 @@ class GcpCloud:
             delay = min(delay * 1.25, 10.0)
 
     async def platform_transaction(self, resource_id: str, statements: Sequence[Statement]) -> list[list[dict]]:
-        return await self._run_statements(resource_id, self.s.publisher_db_user, self.creds, statements)
+        admin_pw = await self._read_secret(f"{resource_id}--db-admin")
+        if not admin_pw:
+            raise RuntimeError(f"missing admin credential secret for {resource_id}")
+        return await self._run_statements(resource_id, "postgres", admin_pw, statements)
 
     async def tenant_transaction(self, resource_id: str, *, runtime_sa_email: str, db_role: str,
                                  statements: Sequence[Statement]) -> list[list[dict]]:
-        from google.auth import impersonated_credentials
-
-        if db_role != runtime_sa_email.removesuffix(".gserviceaccount.com"):
-            raise ValueError("tenant login role must be the runtime service account's IAM role")
-        tenant_creds = impersonated_credentials.Credentials(
-            source_credentials=self.creds, target_principal=runtime_sa_email,
-            target_scopes=[CLOUD_PLATFORM, ALLOYDB_LOGIN], lifetime=900,
-        )
-        return await self._run_statements(resource_id, db_role, tenant_creds, statements)
+        expected_role = runtime_sa_email.split("@", 1)[0].replace("-", "_")
+        if db_role != expected_role or db_role == "postgres":
+            raise ValueError("tenant login role must be the app's non-superuser runtime DB role")
+        db_url = await self._read_secret(f"{resource_id}--db-url")
+        parsed = urlparse(db_url or "")
+        if parsed.username != db_role or not parsed.password:
+            raise RuntimeError(f"runtime credential secret mismatch for {resource_id}")
+        return await self._run_statements(resource_id, db_role, parsed.password, statements)
 
     # ------------------------------------------------------------------ IAM & storage folders
     async def ensure_service_account(self, account_id: str, *, display_name: str, description: str) -> str:

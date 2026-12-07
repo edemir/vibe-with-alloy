@@ -33,7 +33,7 @@ def render_manifest(names: AppNames, settings: Settings, image_digest: str, publ
         VPC_SUBNET=settings.vpc_subnet,
         RUNTIME_SA_EMAIL=names.runtime_sa_email,
         APP_IMAGE_DIGEST=image_digest,
-        DB_RUNTIME_ROLE_URLENC=names.db_runtime_role.replace("@", "%40"),
+        DB_URL_SECRET=names.db_url_secret,
         PROXY_IMAGE=settings.proxy_image,
     )
     errors = lint_service_manifest(manifest)

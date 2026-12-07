@@ -154,8 +154,11 @@ class FakeCloud:
             raise AlreadyExistsError(resource_id)
         self.clusters[resource_id] = {"name": resource_id, "labels": dict(labels)}
 
-    async def ensure_db_users(self, resource_id: str, *, superuser: str, runtime: str) -> None:
-        self._rec("ensure_db_users", resource_id=resource_id, superuser=superuser, runtime=runtime)
+    async def ensure_db_users(
+        self, resource_id: str, *, runtime_role: str, runtime_sa_email: str, db_url_secret: str
+    ) -> None:
+        self._rec("ensure_db_users", resource_id=resource_id, runtime_role=runtime_role,
+                  runtime_sa_email=runtime_sa_email, db_url_secret=db_url_secret)
 
     async def platform_transaction(self, resource_id: str, statements: Sequence[tuple[str, tuple]]) -> list[list[dict]]:
         self._rec("platform_transaction", resource_id=resource_id, statements=list(statements))

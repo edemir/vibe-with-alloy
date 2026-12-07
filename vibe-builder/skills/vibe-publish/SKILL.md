@@ -38,7 +38,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    - Friendly names (`"Team Tracker"`) are normalized automatically (`team-tracker`).
    - Inspect the `dry_run_ok` event's `tables` map (`private` vs `shared`) and `notes`; if any table is `shared`, confirm with the user that all app users should see those rows.
    - On `status: "error"` (HTTP 422), read `details` — it includes policy violations, SQL errors, or the **Cloud Build / container startup log tail** — fix the code, repackage, and re-run dry-run.
-   - After `dry_run_ok`, mint a fresh `T` and run the same `POST /v1/publish` without `dry_run=true` (first publish of a new app takes ~5–6 minutes while its team database initializes and streams `waiting` heartbeats; updates take ~1 minute).
+   - After `dry_run_ok`, mint a fresh `T` and run the same `POST /v1/publish` without `dry_run=true` (typically ~1–1.5 minutes).
 5. **Report, share, and debug:**
    - Share the live URL and note: *"Company sign-in can take about a minute to activate — open it in the browser signed into your `@<company>` account."*
    - Share on request: `-F share=team` or `POST $PUB/v1/apps/<app>/share -d '{"share":"user:bob@<domain>"}'`.

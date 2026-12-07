@@ -20,7 +20,7 @@ import re
 EMAIL_RE = re.compile(r"^[a-z0-9][a-z0-9._%+-]{0,63}@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$")
 APP_SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,22}[a-z0-9]$")
 OWNER_LABEL_RE = re.compile(r"^[0-9a-f]{32}$")
-RUNTIME_ROLE_RE = re.compile(r"^vrt-[a-z0-9]{1,14}-[0-9a-f]{8}@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam$")
+RUNTIME_ROLE_RE = re.compile(r"^vrt_[a-z0-9]{1,14}_[0-9a-f]{8}$")
 
 
 class NamingError(ValueError):
@@ -82,6 +82,8 @@ class AppNames:
     runtime_sa_id: str
     runtime_sa_email: str
     db_runtime_role: str
+    db_url_secret: str
+    db_admin_secret: str
     state_folder: str
     state_folder_object_prefix: str
     image: str
@@ -93,9 +95,10 @@ def derive(email: str, app_slug: str, *, project_id: str, region: str, state_buc
     app_slug = validate_app_slug(app_slug)
     slug = owner_slug(email)
     resource_id = f"vibe--{slug}--{app_slug}"
-    runtime_sa_id = f"vrt-{slug[:14]}-{_sha256_hex(f'{slug}:{app_slug}')[:8]}"
+    suffix = _sha256_hex(f"{slug}:{app_slug}")[:8]
+    runtime_sa_id = f"vrt-{slug[:14]}-{suffix}"
     runtime_sa_email = f"{runtime_sa_id}@{project_id}.iam.gserviceaccount.com"
-    db_runtime_role = f"{runtime_sa_id}@{project_id}.iam"
+    db_runtime_role = f"vrt_{slug[:14]}_{suffix}"
     if not RUNTIME_ROLE_RE.match(db_runtime_role):
         raise NamingError("derived runtime role violates grammar")
     folder_prefix = f"tenants/{slug}/{app_slug}/"
@@ -108,6 +111,8 @@ def derive(email: str, app_slug: str, *, project_id: str, region: str, state_buc
         runtime_sa_id=runtime_sa_id,
         runtime_sa_email=runtime_sa_email,
         db_runtime_role=db_runtime_role,
+        db_url_secret=f"{resource_id}--db-url",
+        db_admin_secret=f"{resource_id}--db-admin",
         state_folder=f"gs://{state_bucket}/{folder_prefix}",
         state_folder_object_prefix=folder_prefix,
         image=f"{region}-docker.pkg.dev/{project_id}/vibe-apps/{resource_id}",

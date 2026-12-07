@@ -42,10 +42,10 @@ PIPELINE_STEPS: tuple[str, ...] = (
     "claim_ownership",
     "ensure_runtime_identity",
     "ensure_state_folder",
+    "build_image",
     "apply_platform_sql",
     "apply_migrations",
     "import_seed",
-    "build_image",
     "render_manifest",
     "deploy",
     "grant_access",
@@ -293,7 +293,8 @@ class Publisher:
         await self.cloud.allow_publisher_on_service_account(sa)
         await self.cloud.grant_runtime_project_roles(sa, RUNTIME_PROJECT_ROLES)
         await self.cloud.ensure_db_users(
-            n.resource_id, superuser=self.settings.publisher_db_user, runtime=n.db_runtime_role
+            n.resource_id, runtime_role=n.db_runtime_role,
+            runtime_sa_email=n.runtime_sa_email, db_url_secret=n.db_url_secret,
         )
         return {}
 

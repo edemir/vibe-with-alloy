@@ -33,7 +33,10 @@ spec:
             - containerPort: 8080
           env:
             - name: DATABASE_URL
-              value: "postgresql://${DB_RUNTIME_ROLE_URLENC}@127.0.0.1:5432/postgres?connect_timeout=35"
+              valueFrom:
+                secretKeyRef:
+                  name: "${DB_URL_SECRET}"
+                  key: "latest"
             - name: VIBE_DB_POOL_MIN
               value: "0"
             - name: VIBE_DB_POOL_MAX
@@ -63,7 +66,6 @@ spec:
           args:
             - "projects/${PROJECT_ID}/locations/${REGION}/clusters/${RESOURCE_ID}/instances/primary"
             - "--psc"
-            - "--auto-iam-authn"
             - "--address=127.0.0.1"
             - "--port=5432"
             - "--health-check"

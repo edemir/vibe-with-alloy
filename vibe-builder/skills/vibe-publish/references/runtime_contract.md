@@ -8,7 +8,7 @@
 |---|---|---|
 | `PORT` | `8080` (listen on `0.0.0.0:$PORT`) | `3000` / `8080` |
 | `VIBE_MODE` | `cloud` | unset or `local` |
-| `DATABASE_URL` | `postgresql://<runtime-role>@127.0.0.1:5432/postgres?connect_timeout=35` (IAM + mTLS handled by sidecar; no password) | `pglite-server --include-database-url` (or in-process PGlite) |
+| `DATABASE_URL` | `postgresql://<runtime-role>:<secret>@127.0.0.1:5432/postgres?connect_timeout=35` (injected from per-app Secret Manager; mTLS handled by sidecar) | `pglite-server --include-database-url` (or in-process PGlite) |
 | `VIBE_DB_POOL_MIN` / `VIBE_DB_POOL_MAX` | `0` / `10` | `0` / `5` |
 | `VIBE_UPLOADS_DIR` | `/data/uploads` (this app's private storage folder, mounted automatically) | `./data/uploads` |
 | `VIBE_STATE_FOLDER` | `gs://<bucket>/tenants/<owner>/<app>/` (for optional direct GCS SDK streaming or AlloyDB media URIs) | unset |

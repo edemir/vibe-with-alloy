@@ -217,13 +217,30 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
         except ValueError:
             errors.append("CONN_CAP: `maxScale` and `VIBE_DB_POOL_MAX` must be integers.")
 
-    db_url = app_env.get("DATABASE_URL", "")
-    if "127.0.0.1:5432" not in db_url:
-        errors.append("AUTH_PROXY_BYPASS: App DATABASE_URL must route through AlloyDB Auth Proxy (`127.0.0.1:5432`).")
-
-    ct_m = re.search(r"connect_timeout=(\d+)", db_url)
-    if not ct_m or int(ct_m.group(1)) < 35:
-        errors.append("COLD_WAKE_TIMEOUT: `connect_timeout` must be >= 35s to survive ~20s Express wake-up.")
+    db_url_entry = next(
+        (e for e in (app_c.get("env") or []) if isinstance(e, dict) and e.get("name") == "DATABASE_URL"),
+        None,
+    )
+    if not isinstance(db_url_entry, dict):
+        errors.append("AUTH_PROXY_BYPASS: App DATABASE_URL must be configured via Secret Manager or loopback Auth Proxy.")
+    elif isinstance(db_url_entry.get("valueFrom"), dict):
+        sref = db_url_entry["valueFrom"].get("secretKeyRef")
+        sname = str(sref.get("name", "")) if isinstance(sref, dict) else ""
+        skey = str(sref.get("key", "")) if isinstance(sref, dict) else ""
+        if not svc_name or sname != f"{svc_name}--db-url" or not skey:
+            errors.append(
+                f"DB_SECRET_SCOPE: `DATABASE_URL` secretKeyRef {sname!r} must reference only "
+                f"`{svc_name}--db-url` (cross-tenant DB secret reference forbidden)."
+            )
+    else:
+        db_url = str(db_url_entry.get("value", ""))
+        if re.search(r"://[^/@]+:[^/@]+@", db_url):
+            errors.append("PLAINTEXT_DB_PASSWORD: Never embed a plaintext database password in `service.yaml`; use `valueFrom.secretKeyRef`.")
+        if "127.0.0.1:5432" not in db_url:
+            errors.append("AUTH_PROXY_BYPASS: App DATABASE_URL must route through AlloyDB Auth Proxy (`127.0.0.1:5432`).")
+        ct_m = re.search(r"connect_timeout=(\d+)", db_url)
+        if not ct_m or int(ct_m.group(1)) < 35:
+            errors.append("COLD_WAKE_TIMEOUT: `connect_timeout` must be >= 35s to survive ~20s Express wake-up.")
 
     state_folder = app_env.get("VIBE_STATE_FOLDER")
     if state_folder is not None and owner_slug and app_slug:
@@ -274,9 +291,9 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
             )
 
     proxy_args = [str(a) for a in (prx_c.get("args") or [])]
-    if "--psc" not in proxy_args or "--auto-iam-authn" not in proxy_args or "--address=127.0.0.1" not in proxy_args:
+    if "--psc" not in proxy_args or "--address=127.0.0.1" not in proxy_args:
         errors.append(
-            "AUTH_PROXY_FLAGS: AlloyDB Auth Proxy `args` requires `--psc`, `--auto-iam-authn`, and `--address=127.0.0.1`."
+            "AUTH_PROXY_FLAGS: AlloyDB Auth Proxy `args` requires `--psc` and `--address=127.0.0.1`."
         )
     if svc_name and not any(f"/clusters/{svc_name}/instances/" in a for a in proxy_args):
         errors.append(

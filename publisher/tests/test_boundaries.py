@@ -333,11 +333,18 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(url, "https://x.a.run.app")
         self.assertEqual(put_bodies[0]["metadata"]["resourceVersion"], "rv-42")
 
+        cross_secret = manifest.replace(self.names.db_url_secret, "vibe--victim0000--secret-app--db-url")
+        self.assertTrue(any("DB_SECRET_SCOPE" in e for e in lint.lint_service_manifest(cross_secret)))
+
+        plain_pw = manifest.replace(
+            f'valueFrom:\n                secretKeyRef:\n                  name: "{self.names.db_url_secret}"\n                  key: "latest"',
+            'value: "postgresql://vrt_a_12345678:hunter2@127.0.0.1:5432/postgres?connect_timeout=35"',
+        )
+        self.assertTrue(any("PLAINTEXT_DB_PASSWORD" in e for e in lint.lint_service_manifest(plain_pw)))
+
     def test_transient_db_connect_error_classification(self):
-        InvalidAuthorizationSpecificationError = type("InvalidAuthorizationSpecificationError", (Exception,), {})
         CannotConnectNowError = type("CannotConnectNowError", (Exception,), {})
         PostgresSyntaxError = type("PostgresSyntaxError", (Exception,), {})
-        self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(InvalidAuthorizationSpecificationError("iam")))
         self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(CannotConnectNowError("starting")))
         self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(ConnectionRefusedError("5433")))
         self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(TimeoutError("timeout")))

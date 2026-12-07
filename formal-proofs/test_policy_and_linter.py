@@ -45,8 +45,7 @@ def render_golden_manifest(
         REGION="us-west1",
         RUNTIME_SA_EMAIL=sa_email,
         APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{project_id}/vibe-apps/dealdesk@sha256:1234567890abcdef",
-        DB_RUNTIME_ROLE=db_role,
-        DB_RUNTIME_ROLE_URLENC=db_role.replace("@", "%40"),
+        DB_URL_SECRET=f"{resource_id}--db-url",
         PROXY_IMAGE=PROXY_IMAGE,
     )
 
