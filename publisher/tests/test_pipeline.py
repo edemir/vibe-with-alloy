@@ -283,6 +283,20 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(conflict[-1]["http_status"], 409)
         self.assertEqual(cloud.publish_locks.get(rid), "other-holder", "in-flight holder's lock preserved")
 
+    def test_seed_fk_topological_ordering(self):
+        seeds = [
+            ("answers", [{"id": 1}]),
+            ("categories", [{"id": 1}]),
+            ("questions", [{"id": 1}]),
+            ("quizzes", [{"id": 1}]),
+        ]
+        # Reverse-alphabetical FK chain: answers -> questions -> quizzes, plus self-FK
+        edges = [("answers", "questions"), ("questions", "quizzes"), ("categories", "categories")]
+        ordered = [t for t, _ in Publisher._topo_order_seeds(seeds, edges)]
+        self.assertLess(ordered.index("quizzes"), ordered.index("questions"))
+        self.assertLess(ordered.index("questions"), ordered.index("answers"))
+        self.assertEqual(set(ordered), {"answers", "categories", "questions", "quizzes"})
+
 
 if __name__ == "__main__":
     unittest.main()

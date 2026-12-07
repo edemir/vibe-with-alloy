@@ -25,7 +25,7 @@ import re
 import secrets
 import tempfile
 import time
-from typing import Any, AsyncIterator, Callable
+from typing import Any, AsyncIterator, Callable, Sequence
 
 from . import lint, naming, uploads
 from .cloud import AlreadyExistsError, BuildFailedError, Cloud, DeployFailedError, Statement
@@ -404,13 +404,58 @@ class Publisher:
             ])
         return {"applied": len(pending)}
 
+    @staticmethod
+    def _topo_order_seeds(
+        seeds: Sequence[tuple[str, list[dict]]], fk_edges: Sequence[tuple[str, str]]
+    ) -> list[tuple[str, list[dict]]]:
+        """Orders seed tables parent-before-child based on FK edges (stable alphabetical tie-break)."""
+        by_name = dict(seeds)
+        parents: dict[str, set[str]] = {t: set() for t in by_name}
+        children: dict[str, set[str]] = {t: set() for t in by_name}
+        for child, parent in fk_edges:
+            if child in by_name and parent in by_name and child != parent:
+                parents[child].add(parent)
+                children[parent].add(child)
+        ready = sorted(t for t, ps in parents.items() if not ps)
+        ordered: list[str] = []
+        while ready:
+            cur = ready.pop(0)
+            ordered.append(cur)
+            for ch in sorted(children[cur]):
+                parents[ch].discard(cur)
+                if not parents[ch]:
+                    ready.append(ch)
+            ready.sort()
+        # Any remaining tables (e.g. mutual FK cycle) keep deterministic alphabetical order.
+        for t in sorted(by_name):
+            if t not in ordered:
+                ordered.append(t)
+        return [(t, by_name[t]) for t in ordered]
+
     async def _step_import_seed(self, ctx: _Ctx) -> dict:
         assert ctx.bundle is not None
         if ctx.req.import_mode != "seed" or not ctx.bundle.seeds:
             return {"imported_tables": 0}
         n = ctx.names
+        seeds = list(ctx.bundle.seeds)
+        if len(seeds) > 1:
+            fk_rows = await self.cloud.platform_transaction(
+                n.resource_id,
+                [(
+                    "SELECT c.relname AS child, p.relname AS parent "
+                    "FROM pg_constraint con "
+                    "JOIN pg_class c ON c.oid = con.conrelid "
+                    "JOIN pg_namespace cn ON cn.oid = c.relnamespace "
+                    "JOIN pg_class p ON p.oid = con.confrelid "
+                    "JOIN pg_namespace pn ON pn.oid = p.relnamespace "
+                    "WHERE con.contype = 'f' AND cn.nspname = 'public' AND pn.nspname = 'public'",
+                    (),
+                )],
+            )
+            edges = [(r["child"], r["parent"]) for r in (fk_rows[0] if fk_rows else [])]
+            seeds = self._topo_order_seeds(seeds, edges)
         imported = 0
-        for table, rows in ctx.bundle.seeds:
+        for table, rows in seeds:
             qtable = f"public.{naming.quote_ident(table)}"
             check = await self.cloud.platform_transaction(
                 n.resource_id,

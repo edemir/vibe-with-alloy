@@ -23,7 +23,7 @@
 5. ★ **Files in `VIBE_UPLOADS_DIR` (or `$VIBE_STATE_FOLDER`), never in the DB.** Read and write user files with normal filesystem calls under `process.env.VIBE_UPLOADS_DIR ?? "./data/uploads"`, and track ownership in a table row so RLS gates every download route. ★ Never mount `VIBE_UPLOADS_DIR` as a static web directory (`express.static` / `StaticFiles` bypasses per-user RLS!), never store `BYTEA` or base64 data URIs in PostgreSQL, never expose `allUsers` / `make_public()`, and **never open SQLite or PGlite on `VIBE_UPLOADS_DIR`** (Cloud Storage FUSE has no POSIX file locks).
 6. **Buildpack-ready entrypoint (no `Dockerfile` required).**
    - **Node.js:** `package.json` at bundle root with `"scripts": {"start": "node server.js"}` (if TypeScript/Vite, include a `"build"` script).
-   - **Python:** `requirements.txt` or `pyproject.toml` plus `Procfile` (`web: uvicorn main:app --host 0.0.0.0 --port $PORT`) or `main.py`/`app.py`.
+   - **Python:** `requirements.txt` or `pyproject.toml` plus `Procfile` (`web: uvicorn main:app --host 0.0.0.0 --port $PORT`) or `main.py`/`app.py`. Use version ranges (e.g. `psycopg[binary]>=3.2,<4`) rather than tight `==` pins on C-extension wheels, and avoid pinning `.python-version` below `3.13` (buildpacks ships Python 3.13+).
    - Add a `Dockerfile` (from `assets/Dockerfile.node` or `assets/Dockerfile.python`) only if you need extra OS packages.
 
 ## Minimal single-driver setup
