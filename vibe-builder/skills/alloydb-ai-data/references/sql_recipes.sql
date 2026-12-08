@@ -4,6 +4,7 @@
 -- Structural Patterns:
 --   1A. Large-Corpus (`>= 2,000` rows) Filtered Vector Search + Batched AI Triage
 --   1B. Small-Table (`< 2,000` rows) Exact Vector Scan (NO ANN/BM25 Index!)
+--   1C. Fast Interactive App Search (Single MATERIALIZED Query Vector + Match Type)
 --   2.  Hybrid ScaNN + BM25 (`pg_textsearch`) + RUM Timestamp Search (RRF) + Rank
 --   3.  Batched Semantic Entity Resolution Join (`LATERAL` Prune + `ai.if`)
 --   4.  Deterministic SQL Aggregation Gated by `ai.if()` (Zero Math Hallucination)
@@ -11,6 +12,12 @@
 --   6.  PG 18 Cycle-Safe Recursive Graph + Streaming Apache Iceberg Scan
 --   7.  Thin Relational State + External GCS Object Pointers (`gcs_uri` + `ltree`
 --       + `FOR UPDATE SKIP LOCKED` + `vector(1408)` Multimodal Search)
+--
+-- Embedding Model Dimensions:
+--   `text-embedding-005`              -> vector(768)  (fast interactive default, English/code)
+--   `text-multilingual-embedding-002` -> vector(768)  (fast multilingual)
+--   `gemini-embedding-001`            -> vector(3072) (highest recall, slower inference & 4x size)
+--   `multimodalembedding@001`         -> vector(1408) (text + image/video)
 -- ============================================================================
 
 CREATE EXTENSION IF NOT EXISTS vector;
@@ -31,7 +38,7 @@ CREATE TABLE IF NOT EXISTS reference_documents (
     is_active     BOOLEAN NOT NULL DEFAULT TRUE,
     effective_dt  DATE NOT NULL,
     body_text     TEXT NOT NULL,
-    embedding     vector(3072) NOT NULL  -- `gemini-embedding-001` outputs 3072d by default (`text-embedding-005` = 768d)
+    embedding     vector(768) NOT NULL  -- `text-embedding-005` = 768d (use `vector(3072)` for `gemini-embedding-001`)
 );
 
 -- Quantized ScaNN index (4.5x smaller RAM than HNSW; for 2k-10k growing tables,
@@ -46,7 +53,7 @@ CREATE INDEX IF NOT EXISTS idx_ref_docs_filter
 
 -- Stage 1 (Prune) -> Stage 2 (Batched AI Evaluation & Synthesis) ($1 = input_text, $2 = category):
 WITH query_vec AS MATERIALIZED (
-    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(3072) AS vec
+    SELECT google_ml.embedding('text-embedding-005', $1)::vector(768) AS vec
 ),
 top_candidates AS (
     SELECT doc_id, body_text, effective_dt,
@@ -80,7 +87,7 @@ CREATE TABLE IF NOT EXISTS small_reference_items (
     domain_scope  TEXT NOT NULL,
     is_approved   BOOLEAN NOT NULL DEFAULT TRUE,
     content_text  TEXT NOT NULL,
-    embedding     vector(3072) NOT NULL  -- `gemini-embedding-001` = 3072d (`text-embedding-005` = 768d)
+    embedding     vector(768) NOT NULL  -- `text-embedding-005` = 768d (use `vector(3072)` for `gemini-embedding-001`)
 );
 
 -- Standard B-tree ONLY (<2ms exact `<=>` scan with 100% recall on <2,000 rows):
@@ -88,7 +95,7 @@ CREATE INDEX IF NOT EXISTS idx_small_ref_scope
     ON small_reference_items (domain_scope, is_approved);
 
 WITH query_vec AS MATERIALIZED (
-    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(3072) AS vec
+    SELECT google_ml.embedding('text-embedding-005', $1)::vector(768) AS vec
 )
 SELECT item_id, content_text,
        1.0 - (embedding <=> (SELECT vec FROM query_vec)) AS exact_cosine_similarity
@@ -100,6 +107,36 @@ SELECT item_id, content_text,
 
 
 -- ============================================================================
+-- PATTERN 1C: Fast Interactive App Search (Single MATERIALIZED Embedding + UI Badge)
+-- Pair with 250-350ms UI debounce + AbortController + server-side LRU query-vector cache.
+-- No LLM rerank on the search hot path; returns `match_type` ('exact' | 'semantic') for UI badges.
+-- ============================================================================
+WITH q AS MATERIALIZED (
+    SELECT google_ml.embedding('text-embedding-005', $1)::vector(768) AS vec
+),
+scored AS (
+    SELECT item_id,
+           content_text,
+           (content_text ILIKE '%' || $1 || '%') AS is_exact,
+           CASE
+               WHEN embedding IS NOT NULL THEN 1.0 - (embedding <=> (SELECT vec FROM q))
+               ELSE 0.0
+           END AS semantic_sim
+      FROM small_reference_items
+     WHERE domain_scope = $2
+       AND is_approved = TRUE
+)
+SELECT item_id,
+       content_text,
+       CASE WHEN is_exact THEN 'exact' ELSE 'semantic' END AS match_type,
+       semantic_sim
+  FROM scored
+ WHERE is_exact OR semantic_sim >= 0.55
+ ORDER BY is_exact DESC, semantic_sim DESC
+ LIMIT 20;
+
+
+-- ============================================================================
 -- PATTERN 2: Hybrid ScaNN + BM25 (`pg_textsearch`) + RUM Ordered Search (RRF)
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS indexed_events (
@@ -108,7 +145,7 @@ CREATE TABLE IF NOT EXISTS indexed_events (
     occurred_at   TIMESTAMPTZ NOT NULL,
     raw_text      TEXT NOT NULL,
     tsv_text      TSVECTOR GENERATED ALWAYS AS (to_tsvector('english', raw_text)) STORED,
-    embedding     vector(3072) NOT NULL
+    embedding     vector(768) NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_events_scann
@@ -124,7 +161,7 @@ CREATE INDEX IF NOT EXISTS idx_events_rum_ts
     WITH (attach = 'occurred_at', to = 'tsv_text');
 
 WITH q AS MATERIALIZED (
-    SELECT google_ml.embedding('gemini-embedding-001', $1)::vector(3072) AS vec
+    SELECT google_ml.embedding('text-embedding-005', $1)::vector(768) AS vec
 ),
 sem AS (
     SELECT event_id, ROW_NUMBER() OVER (ORDER BY embedding <=> (SELECT vec FROM q)) AS rnk
@@ -195,10 +232,13 @@ SELECT record_id, raw_label, metric_value, entity_id, canonical_name
 -- ============================================================================
 -- PATTERN 4: Grounded SQL Aggregation Gated by `ai.if()` (Exact SQL Math)
 -- ============================================================================
-WITH candidate_observations AS (
+WITH q AS MATERIALIZED (
+    SELECT google_ml.embedding('text-embedding-005', $1)::vector(768) AS vec
+),
+candidate_observations AS (
     SELECT o.obs_id, o.entity_id, o.note_text
       FROM entity_observations o
-     ORDER BY o.embedding <=> google_ml.embedding('gemini-embedding-001', $1)::vector(3072)
+     ORDER BY o.embedding <=> (SELECT vec FROM q)
      LIMIT 50
 ),
 verified_entities AS (
@@ -330,13 +370,16 @@ UPDATE managed_objects m
 RETURNING m.object_id, m.scope_id, m.gcs_uri, m.lineage_path::text;
 
 -- 7B. Multimodal Similarity + Structured Metric Filter + Batched `ai.if()` Check:
-WITH top_objects AS (
-    SELECT object_id, gcs_uri, summary_text, quality_metric, lineage_path
-      FROM managed_objects
-     WHERE status = 'READY'
-       AND scope_id = $2
-       AND quality_metric >= $3::numeric
-     ORDER BY multimodal_embedding <=> google_ml.embedding('multimodalembedding@001', $1)::vector(1408)
+WITH q AS MATERIALIZED (
+    SELECT google_ml.embedding('multimodalembedding@001', $1)::vector(1408) AS vec
+),
+top_objects AS (
+    SELECT m.object_id, m.gcs_uri, m.summary_text, m.quality_metric, m.lineage_path
+      FROM managed_objects m, q
+     WHERE m.status = 'READY'
+       AND m.scope_id = $2
+       AND m.quality_metric >= $3::numeric
+     ORDER BY m.multimodal_embedding <=> q.vec
      LIMIT 20
 )
 SELECT object_id, gcs_uri, quality_metric, lineage_path::text,

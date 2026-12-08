@@ -59,13 +59,20 @@ Fetch bundled domain-neutral references via `get_skill_resources` as needed:
    - `"value_searches"`: `pg_trgm` or vector queries mapping informal user phrases/aliases to canonical stored column values.
    - Execute all `QueryData` SQL inside an RLS-scoped transaction (`SELECT set_config('app.iap_user_email', $1, true)`).
 4. **External Object Hygiene & Idempotency:** Forbid `BYTEA` or base64 columns for binary files (`> 64 KB`). Enforce a natural idempotency constraint (e.g., `UNIQUE (scope_id, params_sha256)`), claim async work with `FOR UPDATE SKIP LOCKED`, and filter reads with `WHERE status = 'READY'`.
-5. **Embedding Model Dimensionality (Never Mismatch Column & Model):**
+5. **Embedding Model Selection & Dimensionality (Never Mismatch Column & Model):**
    Match the `vector(N)` column and cast to the model's actual output dimension — a mismatch raises a runtime PostgreSQL error (`expected N dimensions, not M`) and breaks semantic search:
-   - `gemini-embedding-001` → **`vector(3072)`** by default (supports ScaNN with `quantizer = 'sq8'`). Only use `vector(768)` if you explicitly configure `output_dimensionality = 768` on the model/SDK call (and re-normalize for `gemini-embedding-001`).
-   - `text-embedding-005` → **`vector(768)`**.
-   - `multimodalembedding@001` → **`vector(1408)`**.
+   - **Fast interactive search default (English/code):** `text-embedding-005` → **`vector(768)`** (fastest pre-registered model, 4× smaller vectors/scans, supports batching).
+   - **Fast multilingual (768d):** `text-multilingual-embedding-002` → **`vector(768)`**.
+   - **Maximum semantic recall / complex retrieval:** `gemini-embedding-001` → **`vector(3072)`** (slower remote inference, 4× storage, single input per request; only use `vector(768)` if you explicitly pass `output_dimensionality = 768` via SDK/custom endpoint).
+   - **Multimodal:** `multimodalembedding@001` → **`vector(1408)`**.
    - Never silently swallow embedding or vector-query exceptions into a keyword-only fallback without logging the error loudly.
-6. **Express Columnar Cap (`400 MB`):** Never call `google_columnar_engine_add()` on `USING iceberg` tables in AlloyDB Express; rely on partition pruning (`WHERE dt_day >= CURRENT_DATE - 7`) and reserve columnar caching for hot local tables.
+6. **Low-Latency Search Structure (SQL + UI Affordances):**
+   - **Compute the query vector once:** Always wrap `google_ml.embedding(...)` in `WITH q AS MATERIALIZED (...)` — never inline `embedding(...)` inside `ORDER BY` or `WHERE`, where PostgreSQL can re-call Vertex AI per row.
+   - **Keep the search hot path LLM-free:** Pre-compute row embeddings on write (or async background). Never run `ai.if()` / `ai.rank()` on every keystroke; reserve LLM reranking for explicit "AI filter / Deep search" triggers over bounded `LIMIT <= 25` candidates.
+   - **Cache query vectors:** Keep a small in-memory LRU cache (e.g., 100 normalized query strings) in the app server so repeated or backspaced searches skip the remote embedding round-trip (`< 15ms`).
+   - **UI debouncing & cancellation:** Debounce semantic search requests (`250–350ms`), cancel stale requests with `AbortController`, and guard against out-of-order responses.
+   - **Progressive UX & match badges:** Filter already-loaded rows by substring/keyword immediately on keystroke, show a subtle `"Searching by meaning…"` indicator while the debounced semantic query runs, and label semantic hits (e.g. a quiet `"Related"` badge) using a SQL `match_type` (`'exact'` vs `'semantic'`) column — or offer an explicit `Exact | Smart` toggle when users frequently scan by exact text.
+7. **Express Columnar Cap (`400 MB`):** Never call `google_columnar_engine_add()` on `USING iceberg` tables in AlloyDB Express; rely on partition pruning (`WHERE dt_day >= CURRENT_DATE - 7`) and reserve columnar caching for hot local tables.
 
 ---
 

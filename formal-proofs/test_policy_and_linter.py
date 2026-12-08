@@ -156,7 +156,8 @@ spec:
                 "SELECT google_columnar_engine_add('iceberg_ci_otel_spans');\n"
                 "ALTER TRIGGER _vibe_guard_bulk_delete ON deals RENAME TO disabled_guard;\n"
                 "SELECT set_config('app.iap_user_email', 'a@b.com', false);\n"
-                "SELECT google_ml.embedding('gemini-embedding-001', 'milk')::vector(768);\n",
+                "SELECT google_ml.embedding('gemini-embedding-001', 'milk')::vector(768);\n"
+                "SELECT google_ml.embedding('text-embedding-005', 'milk')::vector(3072);\n",
                 encoding="utf-8",
             )
             bad_py = Path(tmp) / "upload.py"
@@ -165,13 +166,17 @@ spec:
                 "email = request.headers.get('x-user-email')\n",
                 encoding="utf-8",
             )
-            violations = "\n".join(lint_source_tree(Path(tmp)))
+            violations_list = lint_source_tree(Path(tmp))
+            violations = "\n".join(violations_list)
             self.assertIn("UNSUPPORTED_GRAPH_EXT", violations)
             self.assertIn("LEGACY_NL_EXT", violations)
             self.assertIn("BLOB_IN_EXPRESS_TRAP", violations)
             self.assertIn("PUBLIC_GCS_LEAK", violations)
             self.assertIn("BM25_SIGN_BUG", violations)
-            self.assertIn("EMBEDDING_DIM_MISMATCH", violations)
+            self.assertEqual(
+                sum(1 for v in violations_list if "EMBEDDING_DIM_MISMATCH" in v),
+                2,
+            )
             self.assertIn("ICEBERG_COLUMNAR_TRAP", violations)
             self.assertIn("RING1_TRIGGER_TAMPER", violations)
             self.assertIn("SESSION_GUC_POOL_BLEED", violations)
