@@ -168,6 +168,17 @@ class FakeCloud:
         for sql, args in statements:
             if sql.startswith("SELECT filename, sha256"):
                 out.append([{"filename": f, "sha256": s} for f, s in self.applied.get(resource_id, {}).items()])
+            elif sql.startswith("SELECT c.relname AS table_name"):
+                out.append([
+                    {
+                        "table_name": t,
+                        "rls_enabled": True,
+                        "rls_forced": True,
+                        "columns": "id bigint, owner_email text",
+                        "indexes": f"{t}_pkey",
+                    }
+                    for t in sorted(self.tables.get(resource_id, set()))
+                ])
             elif sql.startswith("INSERT INTO _vibe_publish.schema_migrations"):
                 self.applied.setdefault(resource_id, {})[args[0]] = args[1]
                 out.append([])

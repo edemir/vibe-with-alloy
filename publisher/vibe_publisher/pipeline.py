@@ -660,8 +660,34 @@ class Publisher:
                 stale = (today - dt.date.fromisoformat(published)).days > STALE_AFTER_DAYS
             except ValueError:
                 published = None
-            apps.append({"app": labels.get("vibe_app"), "resource": svc.get("name"),
-                         "url": svc.get("url"), "published": published, "stale": stale})
+            app_slug = labels.get("vibe_app")
+            resource_id = svc.get("name")
+            entry: dict[str, Any] = {
+                "app": app_slug,
+                "resource": resource_id,
+                "url": svc.get("url"),
+                "published": published,
+                "stale": stale,
+                "project": self.settings.project_id,
+                "region": self.settings.region,
+                "db_cluster": resource_id,
+                "db_instance": "primary",
+                "database": "postgres",
+            }
+            if resource_id:
+                entry["db_instance_uri"] = (
+                    f"projects/{self.settings.project_id}/locations/{self.settings.region}"
+                    f"/clusters/{resource_id}/instances/primary"
+                )
+            if app_slug:
+                try:
+                    n = self._names(caller, app_slug)
+                    entry["runtime_sa"] = n.runtime_sa_email
+                    entry["db_runtime_role"] = n.db_runtime_role
+                    entry["state_folder"] = n.state_folder
+                except PolicyError:
+                    pass
+            apps.append(entry)
         return sorted(apps, key=lambda a: a["app"] or "")
 
     async def share(self, caller: Caller, app: str, share: str) -> dict[str, Any]:
@@ -687,13 +713,61 @@ class Publisher:
 
     async def app_info(self, caller: Caller, app: str) -> dict[str, Any]:
         names, service = await self._owned_service(caller, app)
+        schema_sql = (
+            "SELECT c.relname AS table_name, "
+            "c.relrowsecurity AS rls_enabled, "
+            "c.relforcerowsecurity AS rls_forced, "
+            "COALESCE(("
+            "  SELECT string_agg(a.attname || ' ' || format_type(a.atttypid, a.atttypmod), ', ' ORDER BY a.attnum) "
+            "    FROM pg_attribute a "
+            "   WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped"
+            "), '') AS columns, "
+            "COALESCE(("
+            "  SELECT string_agg(i.indexname, ', ' ORDER BY i.indexname) "
+            "    FROM pg_indexes i "
+            "   WHERE i.schemaname = 'public' AND i.tablename = c.relname"
+            "), '') AS indexes "
+            "FROM pg_class c "
+            "JOIN pg_namespace ns ON ns.oid = c.relnamespace "
+            "WHERE ns.nspname = 'public' AND c.relkind IN ('r', 'p') "
+            "ORDER BY c.relname"
+        )
         rows = await self.cloud.platform_transaction(
             names.resource_id,
-            [("SELECT filename, sha256 FROM _vibe_publish.schema_migrations ORDER BY filename", ())],
+            [
+                ("SELECT filename, sha256 FROM _vibe_publish.schema_migrations ORDER BY filename", ()),
+                (schema_sql, ()),
+            ],
         )
         labels = service.get("labels") or {}
-        return {"app": names.app_slug, "url": service.get("url"), "published": labels.get("vibe_published"),
-                "migrations": [{"filename": r["filename"], "sha256": r["sha256"]} for r in (rows[0] if rows else [])]}
+        migrations = [{"filename": r["filename"], "sha256": r["sha256"]} for r in (rows[0] if rows else [])]
+        tables = [
+            {
+                "name": r["table_name"],
+                "rls_enabled": bool(r.get("rls_enabled")),
+                "rls_forced": bool(r.get("rls_forced")),
+                "columns": [c.strip() for c in str(r.get("columns") or "").split(",") if c.strip()],
+                "indexes": [i.strip() for i in str(r.get("indexes") or "").split(",") if i.strip()],
+            }
+            for r in (rows[1] if len(rows) > 1 else [])
+        ]
+        return {
+            "app": names.app_slug,
+            "resource": names.resource_id,
+            "url": service.get("url"),
+            "published": labels.get("vibe_published"),
+            "project": self.settings.project_id,
+            "region": self.settings.region,
+            "db_cluster": names.resource_id,
+            "db_instance": "primary",
+            "db_instance_uri": names.instance_uri,
+            "database": "postgres",
+            "db_runtime_role": names.db_runtime_role,
+            "runtime_sa": names.runtime_sa_email,
+            "state_folder": names.state_folder,
+            "migrations": migrations,
+            "tables": tables,
+        }
 
     async def logs(self, caller: Caller, app: str, *, since_minutes: int = 15, limit: int = 200) -> dict[str, Any]:
         """Recent log lines of ONE owned app. Ownership is checked before the read (Z3 T19)."""

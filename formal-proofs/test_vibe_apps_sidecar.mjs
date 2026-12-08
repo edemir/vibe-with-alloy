@@ -147,6 +147,17 @@ test('publisher client retries once on 401 and calls share/logs/unpublish endpoi
     if (url.endsWith('/v1/apps/team-kanban/unpublish')) {
       return new Response(JSON.stringify({ app: 'team-kanban', unpublished: true }), { status: 200 });
     }
+    if (url.endsWith('/v1/apps/team-kanban')) {
+      return new Response(JSON.stringify({
+        app: 'team-kanban',
+        resource: 'vibe--admin5372--team-kanban',
+        db_cluster: 'vibe--admin5372--team-kanban',
+        db_instance: 'primary',
+        database: 'postgres',
+        migrations: [{ filename: '0001_init.sql', sha256: 'abc123' }],
+        tables: [{ name: 'cards', rls_enabled: true, rls_forced: true, columns: ['id uuid', 'owner_email text'], indexes: ['cards_pkey'] }],
+      }), { status: 200 });
+    }
     return new Response('{}', { status: 404 });
   };
 
@@ -162,6 +173,11 @@ test('publisher client retries once on 401 and calls share/logs/unpublish endpoi
 
   const logs = await client.getLogs('team-kanban', 60);
   assert.deepEqual(logs.lines, ['21:55:12 INFO Listening on :8080', '21:55:14 GET / 200']);
+
+  const info = await client.getAppInfo('team-kanban');
+  assert.equal(info.ok, true);
+  assert.equal(info.db_instance, 'primary');
+  assert.equal(info.tables[0].name, 'cards');
 
   const stopped = await client.unpublishApp('team-kanban');
   assert.equal(stopped.unpublished, true);
@@ -202,6 +218,8 @@ test('standalone server serves index.html and JSON /api/status', async (t) => {
   const html = await pageRes.text();
   assert.match(html, /<script src="\/preload\.js"><\/script>/);
   assert.match(html, /Publish to Team/);
+  assert.match(html, /DB & Schema/);
+  assert.match(html, /\/api\/apps\/info/);
 
   const statusRes = await fetch(`http://127.0.0.1:${port}/api/status`, { method: 'POST', body: '{}' });
   assert.equal(statusRes.status, 200);
@@ -210,6 +228,7 @@ test('standalone server serves index.html and JSON /api/status', async (t) => {
   assert.equal(body.configured, false);
 
   const handlers = createHandlers({ env });
+  assert.equal(typeof handlers['/api/apps/info'], 'function');
   const badSave = await handlers['/api/config/save']({ publisherUrl: 'http://evil.example' });
   assert.equal(badSave.ok, false);
   assert.match(badSave.error, /https:\/\//);

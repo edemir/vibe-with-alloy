@@ -43,6 +43,7 @@ export function createHandlers({ env = process.env, client = createPublisherClie
       return client.getStatus();
     }),
     '/api/apps/share': safe(async (data) => client.shareApp(data.app, data.share)),
+    '/api/apps/info': safe(async (data) => client.getAppInfo(data.app)),
     '/api/apps/logs': safe(async (data) => client.getLogs(data.app, data.sinceMinutes)),
     '/api/apps/unpublish': safe(async (data) => client.unpublishApp(data.app)),
     '/api/workspace/inspect': safe(async (data) => inspectWorkspace(data.workspaceUri)),

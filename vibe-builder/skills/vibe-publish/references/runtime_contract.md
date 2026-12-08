@@ -88,3 +88,32 @@ export const uploadsDir = process.env.VIBE_UPLOADS_DIR ?? "./data/uploads";
 ```
 
 > **Note on mounted storage:** `VIBE_UPLOADS_DIR` uses a Cloud Run GCS volume scoped with `only-dir=tenants/<owner>/<app>`. For large media pipelines or AlloyDB multimodal `gcs_uri` columns (`alloydb-ai-data`), stream directly to `${VIBE_STATE_FOLDER}assets/<uuid>/<name>` via the GCS SDK and record `gcs_uri text`.
+
+## Observability & trace logging (so `vibe-publisher` sees your traces)
+
+`vibe-publisher` tails your app's Cloud Run container `stdout` and `stderr` via `GET /v1/apps/<app>/logs` and the Vibe Apps **Logs** drawer (up to 1,000 characters per log line). Follow these habits so runtime, DB, and AI issues are immediately visible:
+
+1. **Write single-line structured JSON to `stdout`/`stderr` (never local log files).** Cloud Run automatically parses a top-level `"severity"` (`INFO`, `WARNING`, `ERROR`) and `"logging.googleapis.com/trace"` into Cloud Logging severity and trace correlation. In Python, log to `sys.stdout` with `flush=True` (or `logging.basicConfig(stream=sys.stdout, level=logging.INFO)`).
+2. **Propagate request trace IDs.** Read the `X-Cloud-Trace-Context` header (`<trace_id>/<span_id>;o=...`), extract `<trace_id>`, and include it alongside `route`, `status`, and `ms` on slow requests (`> 500ms`) and every warning/error.
+3. **Never silently swallow DB, RLS, or AI/embedding errors.** If you fall back from semantic search to keyword search or retry a cold-wake connection, always log a `WARNING` or `ERROR` containing `pg_code` (`err.code` / `err.sqlstate`), `pg_detail`, and `err.message` (e.g., `expected 768 dimensions, not 3072` or `42501` RLS denial).
+4. **Keep logs secret-free.** Never log `DATABASE_URL`, `Authorization`, cookies, IAP JWTs, or full binary/PII payloads.
+
+```ts
+// log.ts — structured single-line JSON picked up by Cloud Run + vibe-publisher logs
+export function traceIdFrom(req: { headers: Record<string, string | undefined> }): string {
+  return String(req.headers["x-cloud-trace-context"] ?? "").split("/")[0] || "";
+}
+
+export function logEvent(severity: "INFO" | "WARNING" | "ERROR", msg: string, fields: Record<string, unknown> = {}) {
+  const entry = { severity, msg, ...fields };
+  const line = JSON.stringify(entry);
+  if (severity === "ERROR") console.error(line);
+  else console.log(line);
+}
+// Example on DB / AI catch:
+// logEvent("ERROR", "semantic_search_failed", {
+//   route: "/api/search", trace_id: traceIdFrom(req),
+//   pg_code: err?.code, pg_detail: err?.detail, error: err?.message, ms,
+// });
+```
+

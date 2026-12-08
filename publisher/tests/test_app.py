@@ -40,6 +40,13 @@ class AppTests(unittest.TestCase):
         self.assertEqual(events[-1]["status"], "done", events[-1])
         apps = self.client.get("/v1/apps", headers=self.auth).json()["apps"]
         self.assertEqual([a["app"] for a in apps], ["team-tracker"])
+        self.assertEqual(apps[0]["db_cluster"], apps[0]["resource"])
+        self.assertEqual(apps[0]["db_instance"], "primary")
+        self.assertEqual(apps[0]["database"], "postgres")
+        self.assertIn("/clusters/", apps[0]["db_instance_uri"])
+        info = self.client.get("/v1/apps/team-tracker", headers=self.auth).json()
+        self.assertEqual(info["db_instance"], "primary")
+        self.assertIn("items", [t["name"] for t in info["tables"]])
 
     def test_identity_fields_in_body_are_rejected(self):
         r = self.client.post("/v1/publish", headers=self.auth,
@@ -78,6 +85,10 @@ class AppTests(unittest.TestCase):
 
         info = self.client.get("/v1/apps/team-tracker", headers=self.auth)
         self.assertEqual(info.status_code, 200)
+        info_body = info.json()
+        self.assertEqual(info_body["db_instance"], "primary")
+        self.assertEqual(info_body["database"], "postgres")
+        self.assertEqual(info_body["tables"], [])
         logs = self.client.get("/v1/apps/team-tracker/logs?since_minutes=15", headers=self.auth)
         self.assertEqual(logs.status_code, 200)
 

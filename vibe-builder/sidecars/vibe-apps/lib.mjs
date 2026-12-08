@@ -390,6 +390,14 @@ export function createPublisherClient({
     return { ok: true, ...result, lines: rawLines.map(formatLogEntry) };
   }
 
+  async function getAppInfo(app) {
+    const cfg = resolveConfig(env);
+    if (!cfg.configured) throw new Error('Configure your Publisher URL first.');
+    const slug = assertSlug(app);
+    const result = await request(cfg.publisherUrl, 'GET', `/v1/apps/${encodeURIComponent(slug)}`);
+    return { ok: true, ...result };
+  }
+
   async function unpublishApp(app) {
     const cfg = resolveConfig(env);
     if (!cfg.configured) throw new Error('Configure your Publisher URL first.');
@@ -398,7 +406,7 @@ export function createPublisherClient({
     return { ok: true, ...result };
   }
 
-  return { getStatus, shareApp, getLogs, unpublishApp };
+  return { getStatus, shareApp, getLogs, getAppInfo, unpublishApp };
 }
 
 export function inspectWorkspace(workspaceUri) {

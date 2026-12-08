@@ -28,6 +28,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    - Every DB request runs in a transaction starting with `SELECT set_config('app.iap_user_email', $1, true)` from `X-Goog-Authenticated-User-Email` (`VIBE_LOCAL_USER` locally).
    - Read/write uploaded files in `VIBE_UPLOADS_DIR` (`./data/uploads` locally; private mounted folder `/data/uploads` in cloud — never put SQLite/PGlite on `VIBE_UPLOADS_DIR`).
    - **Dockerfile is optional:** `package.json` (with `"start"`), `requirements.txt`/`pyproject.toml` (with `Procfile`, e.g. `web: uvicorn main:app --host 0.0.0.0 --port $PORT`, or `gunicorn` + `main.py`/`app.py`), or `go.mod` builds automatically via buildpacks. Copy `assets/Dockerfile.node` or `assets/Dockerfile.python` only when custom system packages are needed.
+   - **Traceable logs (`stdout`/`stderr` only):** `vibe-publisher`'s `/v1/apps/<app>/logs` and the Vibe Apps Logs drawer read Cloud Run `stdout`/`stderr` (`textPayload`/`jsonPayload`). Emit single-line structured JSON (`{"severity":"ERROR","msg":"...","route":"...","ms":42,"trace_id":"...","pg_code":"..."}`) — read `trace_id` from `X-Cloud-Trace-Context` (split on `/`), flush Python logs (`flush=True` / `logging` to `stdout`), **never silently swallow DB/RLS/AI errors into fallbacks without logging the underlying error code & message**, and never log secrets, `DATABASE_URL`, `Authorization` headers, or JWTs.
 4. **Package, dry-run, and publish** (exclude `.git`, `node_modules`, `.venv`, `data/`, `.env*`, local DB files; add `seed/<table>.jsonl` + `-F import=seed` only if the user explicitly opts in to importing local rows):
    ```bash
    COPYFILE_DISABLE=1 tar czf /tmp/app.tgz --exclude-vcs --exclude=node_modules --exclude=.venv --exclude=data --exclude='.env*' .
@@ -43,7 +44,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
 5. **Report, share, and debug:**
    - Share the live URL and remind the user to open it in the browser signed into their `@<company>` account (`vibe-publisher` pre-warms company sign-in during the build and waits until activation completes before returning the URL).
    - Share on request (additive): `-F share=team` during publish, or `curl -sf -H "Authorization: Bearer $T" -H "Content-Type: application/json" -d '{"share":"team"}' "$PUB/v1/apps/<app>/share"` (or `"user:bob@<domain>"`).
-   - Live logs: `GET $PUB/v1/apps/<app>/logs?since_minutes=15` (owner-only; summarize app errors in plain language, skipping platform startup lines).
+   - Live logs & DB/schema inspection: `GET $PUB/v1/apps/<app>/logs?since_minutes=15` (owner-only; summarize app errors in plain language, skipping platform startup lines) and `GET $PUB/v1/apps/<app>` (returns DB instance coordinates, applied migrations, and live `public` schema tables/columns/RLS).
    - List / inspect / unpublish: `GET /v1/apps`, `GET /v1/apps/<app>`, `POST /v1/apps/<app>/unpublish` (keeps the database and files intact).
 
 > Composes with **`alloydb-ai-data`** when the app needs semantic/hybrid search, Gemini in SQL, Context Sets, forecasting, or media lineage (Vertex AI works via default runtime credentials with no API key).

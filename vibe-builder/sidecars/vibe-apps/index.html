@@ -286,6 +286,24 @@
       display: block;
     }
     .app-url:hover { text-decoration: underline; }
+    .db-note {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--fg-muted);
+      background: var(--surface-muted);
+      border-radius: 5px;
+      padding: 3px 7px;
+    }
+    .db-note-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      min-width: 0;
+    }
     .app-actions {
       display: flex;
       flex-wrap: wrap;
@@ -293,7 +311,7 @@
       gap: 4px;
     }
 
-    /* Inline Drawer (Share / Logs / Confirm) */
+    /* Inline Drawer (Share / DB & Schema / Logs / Confirm) */
     .drawer {
       margin-top: 4px;
       padding-top: 8px;
@@ -301,6 +319,97 @@
       display: flex;
       flex-direction: column;
       gap: 6px;
+    }
+    .kv-grid {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 7px 8px;
+      border-radius: 6px;
+      background: var(--surface-muted);
+    }
+    .kv-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+    }
+    .kv-label {
+      color: var(--fg-muted);
+      flex-shrink: 0;
+    }
+    .kv-val {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      text-align: right;
+      word-break: break-all;
+      cursor: pointer;
+    }
+    .kv-val:hover { color: var(--accent); text-decoration: underline; }
+    .info-note {
+      font-size: 11px;
+      color: var(--fg-muted);
+      line-height: 1.4;
+    }
+    .sub-label {
+      font-size: 10px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--fg-muted);
+      margin-top: 2px;
+    }
+    .mig-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .mig-chip {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--surface-muted);
+      color: var(--fg);
+    }
+    .schema-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .schema-table {
+      padding: 6px 8px;
+      border-radius: 6px;
+      background: var(--surface-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .schema-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .schema-name {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+    }
+    .badge.ok { color: var(--ok); }
+    .schema-cols {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      color: var(--fg-muted);
+      word-break: break-word;
+    }
+    .schema-idx {
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--fg-muted);
+      opacity: 0.85;
+      word-break: break-word;
     }
     .logs-pre {
       margin: 0;
@@ -402,8 +511,9 @@
       status: null,
       workspace: null,
       settingsOpen: false,
-      activeDrawer: null, // { app, kind: 'share' | 'logs' | 'unpublish' }
+      activeDrawer: null, // { app, kind: 'share' | 'info' | 'logs' | 'unpublish' }
       logsCache: {},      // { [app]: { sinceMinutes, lines, loading, error } }
+      infoCache: {},      // { [app]: { data, loading, error } }
     };
 
     const $ = (id) => document.getElementById(id);
@@ -414,6 +524,15 @@
       el.classList.add('show');
       clearTimeout(showToast._t);
       showToast._t = setTimeout(() => el.classList.remove('show'), 2200);
+    }
+
+    async function copyText(text, label = 'Copied') {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(label);
+      } catch {
+        showToast(text);
+      }
     }
 
     async function api(route, payload = {}) {
@@ -669,6 +788,150 @@
       );
     }
 
+    async function fetchAppInfo(appName) {
+      state.infoCache[appName] = { data: null, loading: true, error: '' };
+      renderApps();
+      const res = await api('/api/apps/info', { app: appName });
+      if (res?.ok) {
+        state.infoCache[appName] = { data: res, loading: false, error: '' };
+      } else {
+        state.infoCache[appName] = {
+          data: null,
+          loading: false,
+          error: res?.error || 'Could not load database & schema details.',
+        };
+      }
+      renderApps();
+    }
+
+    function renderInfoDrawer(app) {
+      const entry = state.infoCache[app.app] || { data: null, loading: false, error: '' };
+      const info = entry.data || {};
+      const cluster = info.db_cluster || app.db_cluster || app.resource || '';
+      const instance = info.db_instance || app.db_instance || 'primary';
+      const database = info.database || app.database || 'postgres';
+      const instanceUri = info.db_instance_uri || app.db_instance_uri || '';
+      const project = info.project || app.project || '';
+      const region = info.region || app.region || '';
+      const runtimeSa = info.runtime_sa || app.runtime_sa || '';
+      const dbRole = info.db_runtime_role || app.db_runtime_role || '';
+      const stateFolder = info.state_folder || app.state_folder || '';
+
+      const reloadBtn = el('button', {
+        class: 'btn btn-sm',
+        disabled: entry.loading,
+        onclick: () => fetchAppInfo(app.app),
+      }, entry.loading ? 'Loading…' : 'Reload');
+
+      const askBtn = el('button', {
+        class: 'btn btn-sm',
+        onclick: () => {
+          const lines = [
+            `Help troubleshoot my published app "${app.app}".`,
+            app.url ? `URL: ${app.url}` : '',
+            cluster ? `DB Cluster / Service: ${cluster} (instance: ${instance}, db: ${database})` : '',
+            instanceUri ? `DB Instance URI: ${instanceUri}` : '',
+            dbRole ? `DB Runtime Role: ${dbRole}` : '',
+            runtimeSa ? `Runtime SA: ${runtimeSa}` : '',
+          ];
+          if (Array.isArray(info.migrations) && info.migrations.length) {
+            lines.push(`Applied migrations: ${info.migrations.map((m) => m.filename).join(', ')}`);
+          }
+          if (Array.isArray(info.tables) && info.tables.length) {
+            lines.push('Live public schema:');
+            for (const t of info.tables) {
+              const rls = t.rls_enabled ? (t.rls_forced ? 'FORCE RLS' : 'RLS') : 'shared';
+              lines.push(`- ${t.name} (${rls}): ${(t.columns || []).join(', ')}`);
+            }
+          }
+          sendToAgent(lines.filter(Boolean).join('\n'));
+        },
+      }, 'Ask Agent');
+
+      const kvRows = [];
+      const addKv = (label, value, copyLabel) => {
+        if (!value) return;
+        kvRows.push(el('div', { class: 'kv-row' },
+          el('span', { class: 'kv-label' }, label),
+          el('span', {
+            class: 'kv-val',
+            title: 'Click to copy',
+            onclick: () => copyText(value, `Copied ${copyLabel || label}`),
+          }, value),
+        ));
+      };
+      addKv('DB Cluster', cluster, 'DB cluster');
+      addKv('Instance / DB', `${instance} · ${database}`, 'instance');
+      if (instanceUri) addKv('Instance URI', instanceUri, 'instance URI');
+      if (project || region) addKv('Project / Region', [project, region].filter(Boolean).join(' · '), 'project/region');
+      if (dbRole) addKv('DB Role', dbRole, 'DB role');
+      if (runtimeSa) addKv('Runtime SA', runtimeSa, 'runtime SA');
+      if (stateFolder) addKv('Files Folder', stateFolder, 'files folder');
+
+      const drawer = el('div', { class: 'drawer' },
+        el('div', { class: 'row', style: 'justify-content:space-between' },
+          el('span', { class: 'sub-label', style: 'margin:0' }, 'DB & Troubleshooting'),
+          el('div', { class: 'row' }, reloadBtn, askBtn),
+        ),
+        kvRows.length ? el('div', { class: 'kv-grid' }, ...kvRows) : null,
+        el('div', { class: 'info-note' },
+          'Express DB auto-pauses when idle (~5–15s cold wake on first query). Runtime role has SELECT/INSERT/UPDATE/DELETE only; add schema changes as new files in migrations/ (never edit applied migrations).',
+        ),
+      );
+
+      if (entry.loading) {
+        drawer.appendChild(el('div', { class: 'hint' }, 'Querying live migrations & schema (wakes DB if paused)…'));
+        return drawer;
+      }
+      if (entry.error) {
+        drawer.appendChild(el('div', { class: 'hint', style: 'color:var(--danger)' }, entry.error));
+        return drawer;
+      }
+
+      if (Array.isArray(info.migrations)) {
+        drawer.appendChild(el('div', { class: 'sub-label' }, `Applied Migrations (${info.migrations.length})`));
+        if (info.migrations.length === 0) {
+          drawer.appendChild(el('div', { class: 'hint' }, 'No SQL migrations applied yet.'));
+        } else {
+          drawer.appendChild(el('div', { class: 'mig-list' },
+            ...info.migrations.map((m) => el('span', {
+              class: 'mig-chip',
+              title: m.sha256 ? `sha256: ${m.sha256}` : '',
+            }, m.filename)),
+          ));
+        }
+      }
+
+      if (Array.isArray(info.tables)) {
+        drawer.appendChild(el('div', { class: 'sub-label' }, `Live Schema (${info.tables.length} tables)`));
+        if (info.tables.length === 0) {
+          drawer.appendChild(el('div', { class: 'hint' }, 'No public tables yet.'));
+        } else {
+          drawer.appendChild(el('div', { class: 'schema-list' },
+            ...info.tables.map((t) => el('div', { class: 'schema-table' },
+              el('div', { class: 'schema-head' },
+                el('span', { class: 'schema-name' }, t.name),
+                el('span', { class: t.rls_enabled ? 'badge ok' : 'badge' },
+                  t.rls_enabled ? (t.rls_forced ? 'FORCE RLS' : 'RLS') : 'Shared'),
+              ),
+              t.columns?.length
+                ? el('div', { class: 'schema-cols' }, t.columns.join(', '))
+                : null,
+              t.indexes?.length
+                ? el('div', { class: 'schema-idx' }, `idx: ${t.indexes.join(', ')}`)
+                : null,
+            )),
+          ));
+        }
+      } else if (entry.data) {
+        drawer.appendChild(el('div', { class: 'hint' },
+          'Update vibe-publisher to display live table columns, vector dimensions, and RLS badges here.',
+        ));
+      }
+
+      return drawer;
+    }
+
     function renderUnpublishDrawer(app) {
       const msg = el('span', { class: 'hint' }, 'Stop this app? Your database and files are kept.');
       const confirmBtn = el('button', {
@@ -715,6 +978,10 @@
         fetchLogs(appName, 15);
         return;
       }
+      if (kind === 'info' && !state.infoCache[appName]) {
+        fetchAppInfo(appName);
+        return;
+      }
       renderApps();
     }
 
@@ -744,6 +1011,10 @@
 
       for (const app of apps) {
         const isOpen = state.activeDrawer?.app === app.app ? state.activeDrawer.kind : null;
+        const dbCluster = app.db_cluster || app.resource || '';
+        const dbInst = app.db_instance || 'primary';
+        const dbName = app.database || 'postgres';
+        const dbCopyVal = app.db_instance_uri || dbCluster;
         const card = el('article', { class: 'app-card' },
           el('div', { class: 'app-top' },
             el('span', { class: 'app-name' }, app.app || 'unnamed'),
@@ -755,22 +1026,30 @@
           app.url
             ? el('a', { class: 'app-url', href: app.url, target: '_blank', rel: 'noopener noreferrer' }, `${app.url} ↗`)
             : null,
+          dbCluster
+            ? el('div', { class: 'db-note', title: dbCopyVal },
+                el('span', { class: 'db-note-text' }, `DB: ${dbCluster} · ${dbInst} (${dbName})`),
+                el('button', {
+                  class: 'btn btn-ghost btn-sm',
+                  style: 'padding:1px 5px;font-size:10px',
+                  title: 'Copy DB instance identifier',
+                  onclick: () => copyText(dbCopyVal, 'Copied DB instance'),
+                }, 'Copy'),
+              )
+            : null,
           el('div', { class: 'app-actions' },
             app.url ? el('button', {
               class: 'btn btn-sm',
-              onclick: async () => {
-                try {
-                  await navigator.clipboard.writeText(app.url);
-                  showToast('Copied URL');
-                } catch {
-                  showToast(app.url);
-                }
-              },
+              onclick: () => copyText(app.url, 'Copied URL'),
             }, 'Copy URL') : null,
             el('button', {
               class: 'btn btn-sm',
               onclick: () => toggleDrawer(app.app, 'share'),
             }, isOpen === 'share' ? 'Close share' : 'Share'),
+            el('button', {
+              class: 'btn btn-sm',
+              onclick: () => toggleDrawer(app.app, 'info'),
+            }, isOpen === 'info' ? 'Hide DB' : 'DB & Schema'),
             el('button', {
               class: 'btn btn-sm',
               onclick: () => toggleDrawer(app.app, 'logs'),
@@ -784,6 +1063,7 @@
         );
 
         if (isOpen === 'share') card.appendChild(renderShareDrawer(app));
+        if (isOpen === 'info') card.appendChild(renderInfoDrawer(app));
         if (isOpen === 'logs') card.appendChild(renderLogsDrawer(app));
         if (isOpen === 'unpublish') card.appendChild(renderUnpublishDrawer(app));
 
