@@ -23,7 +23,7 @@ The agent drives authentication, packaging, and `curl`; **`vibe-publisher`** in 
    - No `COMMIT`/`ROLLBACK`, role changes, `DROP TABLE/COLUMN`, `TRUNCATE`, or `BYTEA`/base64 blobs.
 3. **Check the 6-item runtime contract (`references/runtime_contract.md`).**
    - Listen on `0.0.0.0:$PORT` (`8080`).
-   - Connect via `DATABASE_URL` with pool `min=0, max=10`, `connect_timeout>=35` (in cloud mode `PGSSLMODE=require` is set automatically for direct private TLS — Python `psycopg`/`asyncpg`, Go `pgx`, and `postgres.js` use it automatically; Node.js `pg` must pass `ssl: process.env.VIBE_MODE === "cloud" ? { rejectUnauthorized: false } : undefined`). Locally, `mkdir -p ./data && pglite-server --db=./data/pgdata -m 10 --run "<dev>" --include-database-url` lets Node and Python use the exact same driver.
+   - Connect via `DATABASE_URL` with pool `min=0, max=10`, `connect_timeout>=35` (in cloud mode `vibe-publisher` sets `PGSSLMODE=require` — or `PGSSLMODE=no-verify` automatically for Node.js `pg` bundles — for direct private PSC TLS; passing `ssl: process.env.VIBE_MODE === "cloud" ? { rejectUnauthorized: false } : undefined` in Node `pg` is also supported). Locally, `mkdir -p ./data && pglite-server --db=./data/pgdata -m 10 --run "<dev>" --include-database-url` lets Node and Python use the exact same driver.
    - `GET /_vibe/alive` returns 200 from memory with zero SQL; no timer/cron SQL pingers.
    - Every DB request runs in a transaction starting with `SELECT set_config('app.iap_user_email', $1, true)` from `X-Goog-Authenticated-User-Email` (`VIBE_LOCAL_USER` locally).
    - Read/write uploaded files in `VIBE_UPLOADS_DIR` (`./data/uploads` locally; private mounted folder `/data/uploads` in cloud — never put SQLite/PGlite on `VIBE_UPLOADS_DIR`).

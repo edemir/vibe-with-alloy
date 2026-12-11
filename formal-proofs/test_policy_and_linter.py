@@ -25,6 +25,7 @@ def render_golden_manifest(
     project_id: str = "prj-vibe-factory",
     owner_slug: str = "mayalin1a2b3c4d",
     app_slug: str = "dealdesk-radar",
+    pgsslmode: str = "require",
 ) -> str:
     resource_id = f"vibe--{owner_slug}--{app_slug}"
     sa_email = f"vrt-{owner_slug[:14]}-12345678@{project_id}.iam.gserviceaccount.com"
@@ -44,6 +45,7 @@ def render_golden_manifest(
         RUNTIME_SA_EMAIL=sa_email,
         APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{project_id}/vibe-apps/dealdesk@sha256:1234567890abcdef",
         DB_URL_SECRET=f"{resource_id}--db-url",
+        PGSSLMODE=pgsslmode,
     )
 
 
@@ -52,6 +54,7 @@ class TestVibePolicyAndPluginSplit(unittest.TestCase):
         rendered = render_golden_manifest()
         violations = lint_service_manifest(rendered)
         self.assertEqual(violations, [], f"Golden direct-PSC template failed lint: {violations}")
+        self.assertEqual(lint_service_manifest(render_golden_manifest(pgsslmode="no-verify")), [])
         self.assertNotIn("pgbouncer", rendered.lower())
         self.assertNotIn("alloydb-proxy", rendered.lower())
 

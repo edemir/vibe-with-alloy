@@ -37,7 +37,7 @@ spec:
                   name: "${DB_URL_SECRET}"
                   key: "latest"
             - name: PGSSLMODE
-              value: "require"
+              value: "${PGSSLMODE}"
             - name: VIBE_DB_POOL_MIN
               value: "0"
             - name: VIBE_DB_POOL_MAX

@@ -10,7 +10,7 @@ from fakes import GOOD_APP, SETTINGS, make_bundle
 from vibe_publisher import gcp, lint, naming, settings, uploads
 from vibe_publisher.identity import Caller
 from vibe_publisher.pipeline import OwnershipError, assert_owner
-from vibe_publisher.render import ManifestPolicyError, render_manifest
+from vibe_publisher.render import ManifestPolicyError, detect_pgsslmode, render_manifest
 
 
 def find_slug_collision() -> tuple[str, str]:
@@ -247,6 +247,39 @@ class RenderTests(unittest.TestCase):
         self.assertTrue(any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(cross_mount)))
         with self.assertRaises(RuntimeError):
             settings._pinned("VIBE_PACK_IMAGE", "gcr.io/k8s-skaffold/pack:latest")
+
+    def test_detect_pgsslmode_and_no_verify_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(detect_pgsslmode(None), "require")
+            self.assertEqual(detect_pgsslmode(root), "require")
+
+            (root / "package.json").write_text('{"dependencies": {"pg": "^8.13.0"}}', encoding="utf-8")
+            self.assertEqual(detect_pgsslmode(root), "no-verify")
+
+            # postgres.js treats PGSSLMODE=no-verify as verify-full; stay on require if present.
+            (root / "package.json").write_text(
+                '{"dependencies": {"pg": "^8.13.0", "postgres": "^3.4.0"}}', encoding="utf-8"
+            )
+            self.assertEqual(detect_pgsslmode(root), "require")
+
+            # devDependencies-only pg does not override runtime driver mode.
+            (root / "package.json").write_text('{"devDependencies": {"pg": "^8.13.0"}}', encoding="utf-8")
+            self.assertEqual(detect_pgsslmode(root), "require")
+
+            # Malformed package.json safely falls back to require.
+            (root / "package.json").write_text("{not json", encoding="utf-8")
+            self.assertEqual(detect_pgsslmode(root), "require")
+
+        m = render_manifest(
+            self.names, SETTINGS, f"{self.names.image}@sha256:{'b' * 64}", "2026-12-03", pgsslmode="no-verify"
+        )
+        self.assertIn('value: "no-verify"', m)
+        self.assertEqual(lint.lint_service_manifest(m), [])
+        with self.assertRaises(ManifestPolicyError):
+            render_manifest(
+                self.names, SETTINGS, f"{self.names.image}@sha256:{'b' * 64}", "2026-12-03", pgsslmode="prefer"
+            )
 
     def test_log_filter_rejects_injection(self):
         flt = gcp.service_log_filter("acme-vibe-housing", "us-central1", self.names.resource_id, "2026-12-04T00:00:00Z")

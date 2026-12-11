@@ -107,6 +107,7 @@ def _render_sample_service_doc() -> dict:
         RUNTIME_SA_EMAIL="vrt-mayalin8a3f-12345678@prj-vibe-factory.iam.gserviceaccount.com",
         APP_IMAGE_DIGEST="us-west1-docker.pkg.dev/prj-vibe-factory/vibe-apps/dealdesk@sha256:abcdef0123456789",
         DB_URL_SECRET="vibe--mayalin8a3f--dealdesk-radar--db-url",
+        PGSSLMODE="require",
     )
     return yaml.safe_load(raw)
 
@@ -516,7 +517,7 @@ def verify_theorem_3_vpc_psc_isolation() -> TheoremReport:
     pgsslmode = next((e.get("value") for e in app_env if e.get("name") == "PGSSLMODE"), "")
 
     live_vpc_private_only = tmpl_ann.get("run.googleapis.com/vpc-access-egress") == "private-ranges-only"
-    live_tls_enforced = str(pgsslmode).lower() in {"require", "verify-ca", "verify-full"}
+    live_tls_enforced = str(pgsslmode).lower() in {"require", "no-verify", "verify-ca", "verify-full"}
     live_psc_cred_scoped = (len(containers) == 1) and (db_secret_name == f"{svc_name}--db-url")
 
     def check_network(enable_scoped_psc_tls: bool, inject_single_fault: bool) -> z3.CheckSatResult:

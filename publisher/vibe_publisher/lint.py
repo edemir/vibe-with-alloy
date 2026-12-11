@@ -239,16 +239,16 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
                 f"DB_SECRET_SCOPE: `DATABASE_URL` secretKeyRef {sname!r} must reference only "
                 f"`{svc_name}--db-url` (cross-tenant DB secret reference forbidden)."
             )
-        if pgsslmode not in {"require", "verify-ca", "verify-full"}:
+        if pgsslmode not in {"require", "no-verify", "verify-ca", "verify-full"}:
             errors.append(
-                'DB_TLS_REQUIRED: Direct PSC connections must set `PGSSLMODE` to "require", "verify-ca", or "verify-full".'
+                'DB_TLS_REQUIRED: Direct PSC connections must set `PGSSLMODE` to "require", "no-verify", "verify-ca", or "verify-full".'
             )
     else:
         db_url = str(db_url_entry.get("value", ""))
         if re.search(r"://[^/@]+:[^/@]+@", db_url):
             errors.append("PLAINTEXT_DB_PASSWORD: Never embed a plaintext database password in `service.yaml`; use `valueFrom.secretKeyRef`.")
-        if pgsslmode not in {"require", "verify-ca", "verify-full"} and not re.search(
-            r"sslmode=(require|verify-ca|verify-full)", db_url, re.I
+        if pgsslmode not in {"require", "no-verify", "verify-ca", "verify-full"} and not re.search(
+            r"sslmode=(require|no-verify|verify-ca|verify-full)", db_url, re.I
         ):
             errors.append("DB_TLS_REQUIRED: Direct PSC DATABASE_URL must require TLS (`PGSSLMODE=require` or `sslmode=require`).")
         ct_m = re.search(r"connect_timeout=(\d+)", db_url)

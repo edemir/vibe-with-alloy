@@ -30,7 +30,7 @@ from typing import Any, AsyncIterator, Callable, Sequence
 from . import lint, naming, uploads
 from .cloud import AlreadyExistsError, BuildFailedError, Cloud, DeployFailedError, QuotaExceededError, Statement
 from .identity import Caller
-from .render import ASSETS, ManifestPolicyError, render_manifest
+from .render import ASSETS, ManifestPolicyError, detect_pgsslmode, render_manifest
 from .settings import Settings
 
 logger = logging.getLogger("vibe_publisher")
@@ -570,8 +570,11 @@ class Publisher:
         return {"image": ctx.image_digest}
 
     async def _step_render_manifest(self, ctx: _Ctx) -> dict:
-        ctx.manifest = render_manifest(ctx.names, self.settings, ctx.image_digest, self._today().isoformat())
-        return {}
+        pgsslmode = detect_pgsslmode(ctx.bundle.root if ctx.bundle else None)
+        ctx.manifest = render_manifest(
+            ctx.names, self.settings, ctx.image_digest, self._today().isoformat(), pgsslmode=pgsslmode
+        )
+        return {"pgsslmode": pgsslmode}
 
     async def _step_deploy(self, ctx: _Ctx) -> dict:
         n = ctx.names
