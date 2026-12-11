@@ -335,9 +335,11 @@ class PipelineTests(unittest.TestCase):
         self.assertLess(call_names.index("grant_iap_access"), call_names.index("build_image"))
         self.assertIn("wait_iap_edge_ready", call_names)
         self.assertIn("wait_runtime_db_ready", call_names)
+        self.assertLess(call_names.index("wait_runtime_db_ready"), call_names.index("deploy_service"))
+        deploy_ok = [e for e in first if e.get("step") == "deploy" and e.get("status") == "ok"][0]
         grant_ok = [e for e in first if e.get("step") == "grant_access" and e.get("status") == "ok"][0]
         self.assertGreater(grant_ok.get("iap_waited_s", 0), 0)
-        self.assertTrue(grant_ok.get("db_iam_verified"))
+        self.assertTrue(deploy_ok.get("db_iam_verified"))
 
         # 2. Re-publish of existing app (owner already granted, SA roles already set): NO prewarm, NO waits.
         cloud.calls.clear()
@@ -347,9 +349,10 @@ class PipelineTests(unittest.TestCase):
         self.assertNotIn("prewarm_iap_service", cloud.names())
         self.assertNotIn("wait_iap_edge_ready", cloud.names())
         self.assertNotIn("wait_runtime_db_ready", cloud.names())
+        deploy_ok2 = [e for e in second if e.get("step") == "deploy" and e.get("status") == "ok"][0]
         grant_ok2 = [e for e in second if e.get("step") == "grant_access" and e.get("status") == "ok"][0]
         self.assertNotIn("iap_waited_s", grant_ok2)
-        self.assertNotIn("db_iam_verified", grant_ok2)
+        self.assertNotIn("db_iam_verified", deploy_ok2)
 
         # 3. Failed build after prewarm does NOT leak a pre-warmed shell into list_apps().
         cloud2 = FakeCloud()

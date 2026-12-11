@@ -136,6 +136,7 @@ class _Ctx:
     url: str = ""
     iap_granted_at: float | None = None
     runtime_iam_changed: bool = False
+    cluster_created: bool = False
     notes: list[str] = field(default_factory=list)
 
 
@@ -307,6 +308,7 @@ class Publisher:
             raced = await self.cloud.get_cluster(n.resource_id)
             assert_owner((raced or {}).get("labels"), ctx.caller)
             return {"database": "existing"}
+        ctx.cluster_created = True
         return {"database": "created"}
 
     def _desired_iap_members(self, ctx: _Ctx) -> list[str]:
@@ -577,6 +579,20 @@ class Publisher:
         service = await self.cloud.get_service(n.resource_id)  # TOCTOU re-check right before deploy
         if service is not None:
             assert_owner(service.get("labels"), ctx.caller)
+        db_iam_verified = False
+        if ctx.runtime_iam_changed or ctx.cluster_created:
+            # Verify the runtime SA passes AlloyDB's IAM check BEFORE launching the Cloud Run
+            # revision so alloydb-proxy never starts against an unpropagated SA.
+            await self.cloud.wait_runtime_db_ready(
+                n.resource_id,
+                runtime_sa_email=n.runtime_sa_email,
+                db_role=n.db_runtime_role,
+                timeout_s=300.0,
+            )
+            db_iam_verified = True
+            service = await self.cloud.get_service(n.resource_id)  # re-verify ownership after wait
+            if service is not None:
+                assert_owner(service.get("labels"), ctx.caller)
         try:
             ctx.url = await self.cloud.deploy_service(n.resource_id, ctx.manifest, exists=service is not None)
         except DeployFailedError as exc:
@@ -585,7 +601,10 @@ class Publisher:
                 "GET /_vibe/alive); the end of its log is in details",
                 [exc.reason] + exc.log_tail,
             ) from exc
-        return {"url": ctx.url}
+        out: dict[str, Any] = {"url": ctx.url}
+        if db_iam_verified:
+            out["db_iam_verified"] = True
+        return out
 
     async def _step_grant_access(self, ctx: _Ctx) -> dict:
         n = ctx.names
@@ -596,36 +615,16 @@ class Publisher:
                     ctx.iap_granted_at = time.monotonic()
 
         waited_s = 0.0
-        tasks: list[Any] = []
-
-        async def _wait_iap() -> None:
-            nonlocal waited_s
-            assert ctx.iap_granted_at is not None
+        if ctx.iap_granted_at is not None and ctx.url:
             await self.cloud.wait_iap_edge_ready(ctx.url, timeout_s=30.0)
             remaining = self.settings.iap_propagation_wait_s - (time.monotonic() - ctx.iap_granted_at)
             if remaining > 0:
                 await asyncio.sleep(remaining)
                 waited_s = round(remaining, 1)
 
-        if ctx.iap_granted_at is not None and ctx.url:
-            tasks.append(_wait_iap())
-        if ctx.runtime_iam_changed:
-            tasks.append(
-                self.cloud.wait_runtime_db_ready(
-                    n.resource_id,
-                    runtime_sa_email=n.runtime_sa_email,
-                    db_role=n.db_runtime_role,
-                    timeout_s=300.0,
-                )
-            )
-        if tasks:
-            await asyncio.gather(*tasks)
-
         out: dict[str, Any] = {"shared_with": members}
         if waited_s > 0:
             out["iap_waited_s"] = waited_s
-        if ctx.runtime_iam_changed:
-            out["db_iam_verified"] = True
         return out
 
     # ------------------------------------------------------------------ app admin

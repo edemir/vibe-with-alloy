@@ -66,6 +66,8 @@ spec:
           args:
             - "projects/${PROJECT_ID}/locations/${REGION}/clusters/${RESOURCE_ID}/instances/primary"
             - "--psc"
+            - "--lazy-refresh"
+            - "--structured-logs"
             - "--address=127.0.0.1"
             - "--port=5432"
             - "--health-check"

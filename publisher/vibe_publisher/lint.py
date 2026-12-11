@@ -295,9 +295,9 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
             )
 
     proxy_args = [str(a) for a in (prx_c.get("args") or [])]
-    if "--psc" not in proxy_args or "--address=127.0.0.1" not in proxy_args:
+    if "--psc" not in proxy_args or "--address=127.0.0.1" not in proxy_args or "--lazy-refresh" not in proxy_args:
         errors.append(
-            "AUTH_PROXY_FLAGS: AlloyDB Auth Proxy `args` requires `--psc` and `--address=127.0.0.1`."
+            "AUTH_PROXY_FLAGS: AlloyDB Auth Proxy `args` requires `--psc`, `--lazy-refresh`, and `--address=127.0.0.1`."
         )
     if svc_name and not any(f"/clusters/{svc_name}/instances/" in a for a in proxy_args):
         errors.append(

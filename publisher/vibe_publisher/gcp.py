@@ -457,7 +457,7 @@ class GcpCloud:
         uri = f"{self._cluster(resource_id)}/instances/primary"
         deadline = time.monotonic() + max(1.0, timeout_s)
         delay = 4.0
-        last_exc: Exception | None = None
+        consecutive_ok = 0
         while True:
             imp_creds = impersonated_credentials.Credentials(
                 source_credentials=self.creds,
@@ -476,9 +476,13 @@ class GcpCloud:
                         await conn.fetchval("SELECT 1")
                     finally:
                         await conn.close()
-                    return
+                    consecutive_ok += 1
+                    if consecutive_ok >= 2:
+                        return
+                    await asyncio.sleep(2.0)
+                    continue
                 except Exception as exc:  # noqa: BLE001 - retry transient IAM/PSC propagation errors
-                    last_exc = exc
+                    consecutive_ok = 0
                     if time.monotonic() >= deadline:
                         raise RuntimeError(
                             f"runtime service account {runtime_sa_email} could not connect to AlloyDB "
