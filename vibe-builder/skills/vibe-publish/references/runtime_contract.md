@@ -8,7 +8,8 @@
 |---|---|---|
 | `PORT` | `8080` (listen on `0.0.0.0:$PORT`) | `3000` / `8080` |
 | `VIBE_MODE` | `cloud` | unset or `local` |
-| `DATABASE_URL` | `postgresql://<runtime-role>:<secret>@127.0.0.1:5432/postgres?connect_timeout=35` (injected from per-app Secret Manager; mTLS handled by sidecar) | `pglite-server --include-database-url` (or in-process PGlite) |
+| `DATABASE_URL` | `postgresql://<runtime-role>:<secret>@<psc-dns>:5432/postgres?connect_timeout=35` (injected from per-app Secret Manager; direct private PSC TLS, no sidecar proxy) | `pglite-server --include-database-url` (or in-process PGlite) |
+| `PGSSLMODE` | `require` (automatically picked up by `psycopg`, `asyncpg`, `pgx`, `postgres.js`, `psql`) | unset |
 | `VIBE_DB_POOL_MIN` / `VIBE_DB_POOL_MAX` | `0` / `10` | `0` / `5` |
 | `VIBE_UPLOADS_DIR` | `/data/uploads` (this app's private storage folder, mounted automatically) | `./data/uploads` |
 | `VIBE_STATE_FOLDER` | `gs://<bucket>/tenants/<owner>/<app>/` (for optional direct GCS SDK streaming or AlloyDB media URIs) | unset |
@@ -17,7 +18,7 @@
 ## The 6 rules
 
 1. ★ **Shallow health probe (`GET /_vibe/alive`).** Return 200 from memory with zero SQL, and never run `setInterval` / cron "keep-alive" queries. Idle databases auto-pause to \$0; SQL probes keep them awake forever.
-2. **One `DATABASE_URL` pool (`min=0, max=10`, `connect_timeout>=35s`) + cold-wake UX.** Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` as `devDependencies` and run local dev with `mkdir -p ./data && npx pglite-server --db=./data/pgdata -m 10 --run "<dev cmd>" --include-database-url` so Node (`pg`) and Python (`psycopg` / `asyncpg`) use the exact same driver locally and in cloud mode (`-m 10` avoids PGlite's default single-connection cap). Serve the HTML shell immediately, coalesce concurrent wake calls (`wakeUpSingleflight`), and show a brief "waking up…" state if the first API call waits a few seconds for the database to resume.
+2. **One `DATABASE_URL` pool (`min=0, max=10`, `connect_timeout>=35s`, TLS in cloud) + cold-wake UX.** Install `@electric-sql/pglite` and `@electric-sql/pglite-socket` as `devDependencies` and run local dev with `mkdir -p ./data && npx pglite-server --db=./data/pgdata -m 10 --run "<dev cmd>" --include-database-url` so Node (`pg`) and Python (`psycopg` / `asyncpg`) use the exact same driver locally and in cloud mode (`-m 10` avoids PGlite's default single-connection cap). Cloud mode connects directly over private PSC TLS (`PGSSLMODE=require` is set automatically — Python `psycopg`/`asyncpg`, Go `pgx`, and `postgres.js` use it automatically; **Node.js `pg` (`node-postgres`) must pass `ssl: process.env.VIBE_MODE === "cloud" ? { rejectUnauthorized: false } : undefined`** because AlloyDB uses a private cluster CA). Serve the HTML shell immediately, coalesce concurrent wake calls (`wakeUpSingleflight`), and show a brief "waking up…" state if the first API call waits a few seconds for the database to resume.
 3. ★ **Verified company identity + transaction-local RLS context.** In cloud mode read `X-Goog-Authenticated-User-Email` (strip `accounts.google.com:` and reject with HTTP 401 if empty; Cloud Run `--iap` already validates the user before forwarding, and you can optionally verify `X-Goog-IAP-JWT-Assertion`). Never trust `X-User-Email`, `X-Forwarded-User`, query params, or bodies. Wrap every DB request in a transaction whose first statement is `SELECT set_config('app.iap_user_email', $1, true)` (`true` = transaction-local; `false` leaks identity across pooled connections). Note: locally PGlite runs as superuser without auto-RLS, so add `WHERE owner_email = current_setting('app.iap_user_email', true)` if you test multi-user isolation locally.
 4. ★ **Schema in `migrations/NNNN_*.sql`, zero DDL at runtime.** The runtime role has `SELECT/INSERT/UPDATE/DELETE` only (`statement_timeout=30s`, `idle_in_transaction_session_timeout=15s`). Apply each new `migrations/*.sql` once on startup **only** when `VIBE_MODE !== 'cloud'` (track applied files locally because `--db=./data/pgdata` persists across restarts); never run `CREATE TABLE`, `prisma migrate deploy`, `drizzle-kit push`, or `create_all()` in cloud mode. Never `DROP TABLE/COLUMN` or `TRUNCATE` (move retired tables to `_vibe_recycle_bin`, rename retired columns to `_deprecated_<name>`).
 5. ★ **Files in `VIBE_UPLOADS_DIR` (or `$VIBE_STATE_FOLDER`), never in the DB.** Read and write user files with normal filesystem calls under `process.env.VIBE_UPLOADS_DIR ?? "./data/uploads"`, and track ownership in a table row so RLS gates every download route. ★ Never mount `VIBE_UPLOADS_DIR` as a static web directory (`express.static` / `StaticFiles` bypasses per-user RLS!), never store `BYTEA` or base64 data URIs in PostgreSQL, never expose `allUsers` / `make_public()`, and **never open SQLite or PGlite on `VIBE_UPLOADS_DIR`** (Cloud Storage FUSE has no POSIX file locks).
@@ -29,10 +30,11 @@
 ## Minimal single-driver setup
 
 ```ts
-// db.ts — identical driver locally (via pglite-server) and in cloud mode
+// db.ts — identical driver locally (via pglite-server) and in cloud mode (direct PSC TLS)
 import pg from "pg";
 export const pool = new pg.Pool({
   connectionString: process.env.DATABASE_URL,
+  ssl: process.env.VIBE_MODE === "cloud" ? { rejectUnauthorized: false } : undefined,
   min: Number(process.env.VIBE_DB_POOL_MIN ?? 0),
   max: Number(process.env.VIBE_DB_POOL_MAX ?? 10),
   connectionTimeoutMillis: 35_000,

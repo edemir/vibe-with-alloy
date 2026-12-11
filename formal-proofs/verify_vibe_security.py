@@ -106,8 +106,7 @@ def _render_sample_service_doc() -> dict:
         REGION="us-west1",
         RUNTIME_SA_EMAIL="vrt-mayalin8a3f-12345678@prj-vibe-factory.iam.gserviceaccount.com",
         APP_IMAGE_DIGEST="us-west1-docker.pkg.dev/prj-vibe-factory/vibe-apps/dealdesk@sha256:abcdef0123456789",
-        DB_RUNTIME_ROLE="vrt-mayalin8a3f-12345678@prj-vibe-factory.iam",
-        DB_RUNTIME_ROLE_URLENC="vrt-mayalin8a3f-12345678%40prj-vibe-factory.iam",
+        DB_URL_SECRET="vibe--mayalin8a3f--dealdesk-radar--db-url",
     )
     return yaml.safe_load(raw)
 
@@ -497,7 +496,7 @@ def verify_theorem_2_iam_and_ci_transitive_closure() -> TheoremReport:
 
 
 # ============================================================================
-# THEOREM 3: Shared-VPC Firewall Precedence, Loopback Proxy & 1-Fault PSC mTLS
+# THEOREM 3: Shared-VPC Firewall Precedence, Direct PSC TLS & Per-App Secret Isolation
 # ============================================================================
 def verify_theorem_3_vpc_psc_isolation() -> TheoremReport:
     t0 = time.perf_counter()
@@ -508,18 +507,19 @@ def verify_theorem_3_vpc_psc_isolation() -> TheoremReport:
     prio_deny_ew = _extract_tf_firewall_priority(tf_text, "deny_east_west_pods")
     svc_doc = _render_sample_service_doc()
     tmpl_ann = svc_doc["spec"]["template"]["metadata"]["annotations"]
-    prx_args = svc_doc["spec"]["template"]["spec"]["containers"][1]["args"]
+    containers = svc_doc["spec"]["template"]["spec"]["containers"]
 
     svc_name = svc_doc["metadata"]["name"]
-    app_env = svc_doc["spec"]["template"]["spec"]["containers"][0]["env"]
+    app_env = containers[0]["env"]
     db_entry = next((e for e in app_env if e.get("name") == "DATABASE_URL"), {})
     db_secret_name = ((db_entry.get("valueFrom") or {}).get("secretKeyRef") or {}).get("name")
+    pgsslmode = next((e.get("value") for e in app_env if e.get("name") == "PGSSLMODE"), "")
 
     live_vpc_private_only = tmpl_ann.get("run.googleapis.com/vpc-access-egress") == "private-ranges-only"
-    live_proxy_loopback = "--address=127.0.0.1" in prx_args
-    live_psc_authn_flags = ("--psc" in prx_args) and (db_secret_name == f"{svc_name}--db-url")
+    live_tls_enforced = str(pgsslmode).lower() in {"require", "verify-ca", "verify-full"}
+    live_psc_cred_scoped = (len(containers) == 1) and (db_secret_name == f"{svc_name}--db-url")
 
-    def check_network(enable_psc_iam_mtls: bool, inject_single_fault: bool) -> z3.CheckSatResult:
+    def check_network(enable_scoped_psc_tls: bool, inject_single_fault: bool) -> z3.CheckSatResult:
         s = z3.Solver()
         src_app, dst_app, dst_port = z3.Ints("src_app dst_app dst_port")
         dst_is_pod, dst_is_internet, dst_is_psc = z3.Bools("dst_is_pod dst_is_internet dst_is_psc")
@@ -528,28 +528,28 @@ def verify_theorem_3_vpc_psc_isolation() -> TheoremReport:
         s.add(dst_port >= 1, dst_port <= 65535)
         s.add(z3.PbEq([(dst_is_pod, 1), (dst_is_internet, 1), (dst_is_psc, 1)], 1))
 
-        fault_psc_iam, fault_pg_iam = z3.Bools("fault_psc_iam fault_pg_iam")
+        fault_secret_scope, fault_pg_role = z3.Bools("fault_secret_scope fault_pg_role")
         if inject_single_fault:
-            s.add(z3.PbLe([(fault_psc_iam, 1), (fault_pg_iam, 1)], 1))
+            s.add(z3.PbLe([(fault_secret_scope, 1), (fault_pg_role, 1)], 1))
         else:
-            s.add(z3.Not(fault_psc_iam), z3.Not(fault_pg_iam))
+            s.add(z3.Not(fault_secret_scope), z3.Not(fault_pg_role))
 
         # Firewall evaluation using real `main.tf` priorities (800 < 900 < 65535)
         fw_allows_psc = z3.And(dst_is_psc, dst_port == 5432, prio_allow_psc < prio_deny_ew)
         fw_denies_ew = z3.And(dst_is_pod, prio_deny_ew < 65535)
         l4_reachable = z3.And(
-            z3.BoolVal(live_vpc_private_only and live_proxy_loopback),
+            z3.BoolVal(live_vpc_private_only and live_tls_enforced),
             fw_allows_psc,
             z3.Not(fw_denies_ew),
             z3.Not(dst_is_internet),
         )
 
-        if not enable_psc_iam_mtls:
+        if not enable_scoped_psc_tls:
             sql_established = l4_reachable
         else:
-            psc_iam_ok = z3.And(z3.BoolVal(live_psc_authn_flags), z3.Or(fault_psc_iam, src_app == dst_app))
-            pg_iam_ok = z3.Or(fault_pg_iam, src_app == dst_app)
-            sql_established = z3.And(l4_reachable, psc_iam_ok, pg_iam_ok)
+            secret_ok = z3.And(z3.BoolVal(live_psc_cred_scoped), z3.Or(fault_secret_scope, src_app == dst_app))
+            pg_role_ok = z3.Or(fault_pg_role, src_app == dst_app)
+            sql_established = z3.And(l4_reachable, secret_ok, pg_role_ok)
 
         s.add(
             z3.Or(
@@ -561,24 +561,24 @@ def verify_theorem_3_vpc_psc_isolation() -> TheoremReport:
         return s.check()
 
     # Phase 1: Non-vacuity
-    non_vacuous_ok = (prio_allow_psc < prio_deny_ew) and live_vpc_private_only and live_proxy_loopback
+    non_vacuous_ok = (prio_allow_psc < prio_deny_ew) and live_vpc_private_only and live_tls_enforced and live_psc_cred_scoped
 
-    # Phase 2: Naive V1 without IAM mTLS on shared `/20` PSC subnet
-    if check_network(enable_psc_iam_mtls=False, inject_single_fault=False) == z3.sat:
+    # Phase 2: Naive V1 with shared credentials on shared `/20` PSC subnet
+    if check_network(enable_scoped_psc_tls=False, inject_single_fault=False) == z3.sat:
         counterexamples.append(
             "V1 Shared-Subnet PSC Lateral Scan: Pod A (`10.128.0.0/20`) reaches Pod B's PSC IP "
-            "(`10.129.0.0/20:5432`) when static passwords replace per-cluster IAM mTLS."
+            "(`10.129.0.0/20:5432`) when shared DB credentials replace per-app Secret Manager + per-app roles."
         )
 
     # Phase 3: 1-Fault-Tolerant Hardened V2
-    v2_unsat = check_network(enable_psc_iam_mtls=True, inject_single_fault=True) == z3.unsat
+    v2_unsat = check_network(enable_scoped_psc_tls=True, inject_single_fault=True) == z3.unsat
 
     elapsed = (time.perf_counter() - t0) * 1000
     return TheoremReport(
         theorem_id="T3",
-        title="Shared-VPC Firewall Precedence, Loopback Proxy & 1-Fault-Tolerant PSC mTLS",
+        title="Shared-VPC Firewall Precedence, Direct PSC TLS & Per-App Secret Isolation",
         theory="QF_LIA + Pseudo-Boolean 1-Fault-Injection Logic",
-        artifact_link="main.tf :: prio 800/900 + service.tmpl.yaml :: --address=127.0.0.1",
+        artifact_link="main.tf :: prio 800/900 + service.tmpl.yaml :: PGSSLMODE=require + <svc>--db-url",
         non_vacuous_ok=non_vacuous_ok,
         v1_counterexamples=counterexamples,
         v2_unsat_proven=v2_unsat,
@@ -1075,7 +1075,7 @@ def verify_theorem_7_manifest_ast_and_cross_wiring() -> TheoremReport:
             admitted = first_yaml_key_owner == caller_owner
         else:
             # Hardened `vibe_lint.py` (`_UniqueKeySafeLoader` + `RUNTIME_SA_SCOPE` + `IMMUTABLE_DIGEST`
-            # + `PROXY_CLUSTER_MATCH` + `GCS_TENANT_FOLDER_MATCH`)
+            # + `DB_SECRET_SCOPE` + `GCS_TENANT_FOLDER_MATCH`)
             admitted = z3.And(
                 z3.Not(has_dup_or_merge_key),
                 effective_ast_owner == caller_owner,
@@ -1102,7 +1102,7 @@ def verify_theorem_7_manifest_ast_and_cross_wiring() -> TheoremReport:
     s_nv.add(nv["caller_owner"] == 7, nv["admitted"] == True)
     non_vacuous_ok = s_nv.check() == z3.sat
 
-    # Synthesize V1 duplicate-key + sidecar cross-wiring + mutable tag exploits AND verify `vibe_lint.py` blocks all!
+    # Synthesize V1 duplicate-key + DB-secret cross-wiring + mutable tag exploits AND verify `vibe_lint.py` blocks all!
     s_v1, v1 = build_manifest_model(strict_v2_lint=False)
     s_v1.add(
         v1["admitted"],
@@ -1113,8 +1113,8 @@ def verify_theorem_7_manifest_ast_and_cross_wiring() -> TheoremReport:
     )
     if s_v1.check() == z3.sat:
         counterexamples.append(
-            "V1 Duplicate-Key & Sidecar Cross-Wiring Smuggling: duplicate YAML `name:` overrides "
-            "`metadata.name`, points `alloydb-proxy` at victim cluster, or deploys mutable `:latest` image."
+            "V1 Duplicate-Key & Secret Cross-Wiring Smuggling: duplicate YAML `name:` overrides "
+            "`metadata.name`, references victim's `--db-url` secret, or deploys mutable `:latest` image."
         )
 
     # Concrete coupling test against live `lint_service_manifest`
@@ -1138,9 +1138,9 @@ def verify_theorem_7_manifest_ast_and_cross_wiring() -> TheoremReport:
     elapsed = (time.perf_counter() - t0) * 1000
     return TheoremReport(
         theorem_id="T7",
-        title="Manifest AST Duplicate-Key, Digest & Sidecar Cross-Wiring Immunity",
+        title="Manifest AST Duplicate-Key, Digest & Cross-Tenant Secret/Storage Immunity",
         theory="QF_LIA + Concrete `vibe_lint.py` Coupling",
-        artifact_link="formal-proofs/vibe_lint.py :: _UniqueKeySafeLoader + PROXY_CLUSTER_MATCH",
+        artifact_link="formal-proofs/vibe_lint.py :: _UniqueKeySafeLoader + DB_SECRET_SCOPE",
         non_vacuous_ok=non_vacuous_ok,
         v1_counterexamples=counterexamples,
         v2_unsat_proven=v2_unsat,

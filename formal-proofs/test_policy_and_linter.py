@@ -19,7 +19,6 @@ ROOT = THIS_DIR.parent
 sys.path.insert(0, str(THIS_DIR))
 
 from vibe_lint import lint_bundle, lint_service_manifest, lint_source_tree  # noqa: E402
-from vibe_publisher.settings import PROXY_IMAGE  # noqa: E402
 
 
 def render_golden_manifest(
@@ -29,7 +28,6 @@ def render_golden_manifest(
 ) -> str:
     resource_id = f"vibe--{owner_slug}--{app_slug}"
     sa_email = f"vrt-{owner_slug[:14]}-12345678@{project_id}.iam.gserviceaccount.com"
-    db_role = f"vrt-{owner_slug[:14]}-12345678@{project_id}.iam"
     # The manifest template is rendered server-side by vibe-publisher; builders never author it.
     tmpl_path = ROOT / "publisher" / "vibe_publisher" / "assets" / "service.tmpl.yaml"
     return string.Template(tmpl_path.read_text(encoding="utf-8")).safe_substitute(
@@ -46,16 +44,16 @@ def render_golden_manifest(
         RUNTIME_SA_EMAIL=sa_email,
         APP_IMAGE_DIGEST=f"us-west1-docker.pkg.dev/{project_id}/vibe-apps/dealdesk@sha256:1234567890abcdef",
         DB_URL_SECRET=f"{resource_id}--db-url",
-        PROXY_IMAGE=PROXY_IMAGE,
     )
 
 
 class TestVibePolicyAndPluginSplit(unittest.TestCase):
-    def test_golden_2_container_template_passes_vibe_lint(self) -> None:
+    def test_golden_direct_psc_template_passes_vibe_lint(self) -> None:
         rendered = render_golden_manifest()
         violations = lint_service_manifest(rendered)
-        self.assertEqual(violations, [], f"Golden 2-container template failed lint: {violations}")
+        self.assertEqual(violations, [], f"Golden direct-PSC template failed lint: {violations}")
         self.assertNotIn("pgbouncer", rendered.lower())
+        self.assertNotIn("alloydb-proxy", rendered.lower())
 
     def test_vibe_lint_catches_duplicate_keys_merge_keys_and_multi_doc_yaml(self) -> None:
         # Duplicate YAML key smuggling must fail closed
@@ -70,15 +68,19 @@ class TestVibePolicyAndPluginSplit(unittest.TestCase):
         multi_doc = lint_service_manifest("metadata:\n  name: a\n---\nmetadata:\n  name: b\n")
         self.assertTrue(any("MANIFEST_SYNTAX" in v for v in multi_doc))
 
-    def test_vibe_lint_catches_cross_wired_sidecar_mutable_image_and_wrong_sa(self) -> None:
+    def test_vibe_lint_catches_cross_wired_secret_mutable_image_and_wrong_sa(self) -> None:
         base = render_golden_manifest()
 
-        # 1. Cross-wired AlloyDB Auth Proxy pointing to victim cluster
-        cross_proxy = base.replace(
-            "clusters/vibe--mayalin1a2b3c4d--dealdesk-radar/instances/primary",
-            "clusters/vibe--victim999999--payroll/instances/primary",
+        # 1. Cross-wired DB URL secret pointing to victim app's database
+        cross_secret = base.replace(
+            "vibe--mayalin1a2b3c4d--dealdesk-radar--db-url",
+            "vibe--victim999999--payroll--db-url",
         )
-        self.assertIn("PROXY_CLUSTER_MATCH", "\n".join(lint_service_manifest(cross_proxy)))
+        self.assertIn("DB_SECRET_SCOPE", "\n".join(lint_service_manifest(cross_secret)))
+
+        # 1b. Missing PGSSLMODE=require on direct PSC connection
+        no_tls = base.replace('value: "require"', 'value: "disable"')
+        self.assertIn("DB_TLS_REQUIRED", "\n".join(lint_service_manifest(no_tls)))
 
         # 2. Cross-wired GCS Managed Folder or missing trailing `/`
         cross_gcs = base.replace(
@@ -104,7 +106,7 @@ class TestVibePolicyAndPluginSplit(unittest.TestCase):
         mutable_img = base.replace("@sha256:1234567890abcdef", ":latest")
         self.assertIn("IMMUTABLE_DIGEST", "\n".join(lint_service_manifest(mutable_img)))
 
-    def test_vibe_lint_catches_connection_storm_missing_iap_and_proxy_bypass(self) -> None:
+    def test_vibe_lint_catches_connection_storm_missing_iap_and_unencrypted_db(self) -> None:
         bad_yaml = """
 apiVersion: serving.knative.dev/v1
 kind: Service
@@ -138,7 +140,7 @@ spec:
         self.assertIn("FINOPS_MINSCALE", violations)
         self.assertIn("FINOPS_POOL_MIN", violations)
         self.assertIn("CONN_STORM_OVERFLOW", violations)
-        self.assertIn("AUTH_PROXY_BYPASS", violations)
+        self.assertIn("DB_TLS_REQUIRED", violations)
         self.assertIn("COLD_WAKE_TIMEOUT", violations)
 
     def test_alloydb_ai_search_recipes_pass_lint(self) -> None:

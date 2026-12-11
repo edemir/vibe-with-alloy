@@ -65,7 +65,7 @@ STEP_MESSAGES: dict[str, str] = {
     "import_seed": "Importing starter data...",
     "render_manifest": "Preparing your app configuration...",
     "deploy": "Launching your app...",
-    "grant_access": "Activating company sign-in and database access...",
+    "grant_access": "Activating company sign-in...",
 }
 
 ACCESS_ROLES: tuple[str, ...] = ("roles/iap.httpsResourceAccessor",)
@@ -135,8 +135,6 @@ class _Ctx:
     manifest: str = ""
     url: str = ""
     iap_granted_at: float | None = None
-    runtime_iam_changed: bool = False
-    cluster_created: bool = False
     notes: list[str] = field(default_factory=list)
 
 
@@ -308,7 +306,6 @@ class Publisher:
             raced = await self.cloud.get_cluster(n.resource_id)
             assert_owner((raced or {}).get("labels"), ctx.caller)
             return {"database": "existing"}
-        ctx.cluster_created = True
         return {"database": "created"}
 
     def _desired_iap_members(self, ctx: _Ctx) -> list[str]:
@@ -328,14 +325,9 @@ class Publisher:
         if sa != n.runtime_sa_email:
             raise PublishError("unexpected runtime service account email")
         await self.cloud.allow_publisher_on_service_account(sa)
-        if await self.cloud.grant_runtime_project_roles(sa, RUNTIME_PROJECT_ROLES):
-            ctx.runtime_iam_changed = True
-        await self.cloud.ensure_db_users(
-            n.resource_id, runtime_role=n.db_runtime_role,
-            runtime_sa_email=n.runtime_sa_email, db_url_secret=n.db_url_secret,
-        )
+        await self.cloud.grant_runtime_project_roles(sa, RUNTIME_PROJECT_ROLES)
         # Pre-warm the IAP-enabled Cloud Run service shell before `build_image` so GFE's IAP
-        # policy propagation runs in parallel with Cloud Build, DB setup, and the real deploy.
+        # policy propagation runs in parallel with Cloud Build, PSC activation, and DB setup.
         existing_svc = await self.cloud.get_service(n.resource_id)
         if existing_svc is not None:
             assert_owner(existing_svc.get("labels"), ctx.caller)
@@ -363,13 +355,20 @@ class Publisher:
         )
         return {"state_folder": n.state_folder}
 
-    # Steps 7-9: database ---------------------------------------------------------
+    # Steps 8-10: database --------------------------------------------------------
     async def _step_apply_platform_sql(self, ctx: _Ctx) -> dict:
+        n = ctx.names
+        # Run after `build_image` so async PSC activation overlapped the build; writes the
+        # direct PSC `DATABASE_URL` secret and creates the built-in runtime DB role.
+        await self.cloud.ensure_db_users(
+            n.resource_id, runtime_role=n.db_runtime_role,
+            runtime_sa_email=n.runtime_sa_email, db_url_secret=n.db_url_secret,
+        )
         bootstrap = (ASSETS / "platform_bootstrap_v2.sql").read_text(encoding="utf-8")
         roles = (ASSETS / "publisher_roles.sql").read_text(encoding="utf-8").replace(
-            "__RUNTIME_ROLE__", naming.quote_ident(ctx.names.db_runtime_role)
+            "__RUNTIME_ROLE__", naming.quote_ident(n.db_runtime_role)
         )
-        await self.cloud.platform_transaction(ctx.names.resource_id, [(bootstrap, ()), (roles, ())])
+        await self.cloud.platform_transaction(n.resource_id, [(bootstrap, ()), (roles, ())])
         return {}
 
     async def _step_apply_migrations(self, ctx: _Ctx) -> dict:
@@ -579,20 +578,6 @@ class Publisher:
         service = await self.cloud.get_service(n.resource_id)  # TOCTOU re-check right before deploy
         if service is not None:
             assert_owner(service.get("labels"), ctx.caller)
-        db_iam_verified = False
-        if ctx.runtime_iam_changed or ctx.cluster_created:
-            # Verify the runtime SA passes AlloyDB's IAM check BEFORE launching the Cloud Run
-            # revision so alloydb-proxy never starts against an unpropagated SA.
-            await self.cloud.wait_runtime_db_ready(
-                n.resource_id,
-                runtime_sa_email=n.runtime_sa_email,
-                db_role=n.db_runtime_role,
-                timeout_s=300.0,
-            )
-            db_iam_verified = True
-            service = await self.cloud.get_service(n.resource_id)  # re-verify ownership after wait
-            if service is not None:
-                assert_owner(service.get("labels"), ctx.caller)
         try:
             ctx.url = await self.cloud.deploy_service(n.resource_id, ctx.manifest, exists=service is not None)
         except DeployFailedError as exc:
@@ -601,10 +586,7 @@ class Publisher:
                 "GET /_vibe/alive); the end of its log is in details",
                 [exc.reason] + exc.log_tail,
             ) from exc
-        out: dict[str, Any] = {"url": ctx.url}
-        if db_iam_verified:
-            out["db_iam_verified"] = True
-        return out
+        return {"url": ctx.url}
 
     async def _step_grant_access(self, ctx: _Ctx) -> dict:
         n = ctx.names

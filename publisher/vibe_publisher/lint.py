@@ -193,11 +193,13 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
             containers_by_name[cname] = c
 
     app_c = containers_by_name.get("app", {})
-    prx_c = containers_by_name.get("alloydb-proxy", {})
 
     app_image = str(app_c.get("image", ""))
     if "@sha256:" not in app_image:
         errors.append("IMMUTABLE_DIGEST: `app.image` must be pinned to an immutable `@sha256:` digest.")
+    for cname, container in containers_by_name.items():
+        if cname != "app" and not re.search(r"@sha256:[0-9a-f]{64}$", str(container.get("image", ""))):
+            errors.append(f"IMMUTABLE_DIGEST: `{cname}.image` must be pinned to an immutable `@sha256:` digest.")
 
     app_env = extract_container_env(app_c)
     pool_min_raw = app_env.get("VIBE_DB_POOL_MIN", "0")
@@ -221,12 +223,13 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
         except ValueError:
             errors.append("CONN_CAP: `maxScale` and `VIBE_DB_POOL_MAX` must be integers.")
 
+    pgsslmode = str(app_env.get("PGSSLMODE", "")).strip().lower()
     db_url_entry = next(
         (e for e in (app_c.get("env") or []) if isinstance(e, dict) and e.get("name") == "DATABASE_URL"),
         None,
     )
     if not isinstance(db_url_entry, dict):
-        errors.append("AUTH_PROXY_BYPASS: App DATABASE_URL must be configured via Secret Manager or loopback Auth Proxy.")
+        errors.append("DB_SECRET_SCOPE: App DATABASE_URL must be configured via per-app Secret Manager (`<service>--db-url`).")
     elif isinstance(db_url_entry.get("valueFrom"), dict):
         sref = db_url_entry["valueFrom"].get("secretKeyRef")
         sname = str(sref.get("name", "")) if isinstance(sref, dict) else ""
@@ -236,12 +239,18 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
                 f"DB_SECRET_SCOPE: `DATABASE_URL` secretKeyRef {sname!r} must reference only "
                 f"`{svc_name}--db-url` (cross-tenant DB secret reference forbidden)."
             )
+        if pgsslmode not in {"require", "verify-ca", "verify-full"}:
+            errors.append(
+                'DB_TLS_REQUIRED: Direct PSC connections must set `PGSSLMODE` to "require", "verify-ca", or "verify-full".'
+            )
     else:
         db_url = str(db_url_entry.get("value", ""))
         if re.search(r"://[^/@]+:[^/@]+@", db_url):
             errors.append("PLAINTEXT_DB_PASSWORD: Never embed a plaintext database password in `service.yaml`; use `valueFrom.secretKeyRef`.")
-        if "127.0.0.1:5432" not in db_url:
-            errors.append("AUTH_PROXY_BYPASS: App DATABASE_URL must route through AlloyDB Auth Proxy (`127.0.0.1:5432`).")
+        if pgsslmode not in {"require", "verify-ca", "verify-full"} and not re.search(
+            r"sslmode=(require|verify-ca|verify-full)", db_url, re.I
+        ):
+            errors.append("DB_TLS_REQUIRED: Direct PSC DATABASE_URL must require TLS (`PGSSLMODE=require` or `sslmode=require`).")
         ct_m = re.search(r"connect_timeout=(\d+)", db_url)
         if not ct_m or int(ct_m.group(1)) < 35:
             errors.append("COLD_WAKE_TIMEOUT: `connect_timeout` must be >= 35s to survive ~20s Express wake-up.")
@@ -268,9 +277,6 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
         if live_get.get("path") != "/_vibe/alive":
             errors.append("SHALLOW_PROBE: Cloud Run `app.livenessProbe.httpGet.path` must target `/_vibe/alive`.")
 
-    if prx_c and not re.search(r"@sha256:[0-9a-f]{64}$", str(prx_c.get("image", ""))):
-        errors.append("IMMUTABLE_DIGEST: `alloydb-proxy.image` must be pinned to an immutable `@sha256:` digest.")
-
     volumes = pod_spec.get("volumes") if isinstance(pod_spec.get("volumes"), list) else []
     for vol in volumes:
         csi = vol.get("csi") if isinstance(vol, dict) and isinstance(vol.get("csi"), dict) else None
@@ -293,17 +299,6 @@ def lint_service_manifest(manifest_text: str) -> list[str]:
                 "GCS_TENANT_MOUNT: Storage volumes must mount exactly `only-dir=tenants/<owner>/<app>` of the "
                 "state bucket named in `VIBE_STATE_FOLDER` (never the bucket root or another tenant's folder)."
             )
-
-    proxy_args = [str(a) for a in (prx_c.get("args") or [])]
-    if "--psc" not in proxy_args or "--address=127.0.0.1" not in proxy_args or "--lazy-refresh" not in proxy_args:
-        errors.append(
-            "AUTH_PROXY_FLAGS: AlloyDB Auth Proxy `args` requires `--psc`, `--lazy-refresh`, and `--address=127.0.0.1`."
-        )
-    if svc_name and not any(f"/clusters/{svc_name}/instances/" in a for a in proxy_args):
-        errors.append(
-            f"PROXY_CLUSTER_MATCH: AlloyDB Auth Proxy `args` must target `/clusters/{svc_name}/instances/` "
-            "(cross-tenant sidecar wiring forbidden)."
-        )
 
     return errors
 

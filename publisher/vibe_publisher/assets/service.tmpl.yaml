@@ -21,7 +21,6 @@ spec:
         run.googleapis.com/vpc-access-egress: private-ranges-only
         autoscaling.knative.dev/minScale: "0"
         autoscaling.knative.dev/maxScale: "10" # 10 pods * 10 pool max = 100 conns (<= 120 role limit < 200 Express cap)
-        run.googleapis.com/container-dependencies: '{"app":["alloydb-proxy"]}'
     spec:
       containerConcurrency: 80
       timeoutSeconds: 120
@@ -37,6 +36,8 @@ spec:
                 secretKeyRef:
                   name: "${DB_URL_SECRET}"
                   key: "latest"
+            - name: PGSSLMODE
+              value: "require"
             - name: VIBE_DB_POOL_MIN
               value: "0"
             - name: VIBE_DB_POOL_MAX
@@ -60,25 +61,6 @@ spec:
             httpGet:
               path: /_vibe/alive
               port: 8080
-
-        - name: alloydb-proxy
-          image: "${PROXY_IMAGE}" # digest-pinned (settings.PROXY_IMAGE)
-          args:
-            - "projects/${PROJECT_ID}/locations/${REGION}/clusters/${RESOURCE_ID}/instances/primary"
-            - "--psc"
-            - "--lazy-refresh"
-            - "--structured-logs"
-            - "--address=127.0.0.1"
-            - "--port=5432"
-            - "--health-check"
-            - "--http-address=0.0.0.0"
-            - "--http-port=9090"
-          startupProbe:
-            httpGet:
-              path: /startup
-              port: 9090
-            periodSeconds: 2
-            failureThreshold: 20
       volumes:
         - name: app-files
           csi:

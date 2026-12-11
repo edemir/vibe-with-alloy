@@ -288,12 +288,6 @@ class FakeCloud:
         self._rec("wait_iap_edge_ready", url=url, timeout_s=timeout_s)
         return True
 
-    async def wait_runtime_db_ready(
-        self, resource_id: str, *, runtime_sa_email: str, db_role: str, timeout_s: float = 300.0
-    ) -> None:
-        self._rec("wait_runtime_db_ready", resource_id=resource_id, runtime_sa_email=runtime_sa_email,
-                  db_role=db_role, timeout_s=timeout_s)
-
     async def list_services(self, owner_label: str) -> list[dict]:
         self._rec("list_services", owner_label=owner_label)
         return list(self.services.values())  # deliberately unfiltered: pipeline must filter

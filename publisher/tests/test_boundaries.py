@@ -235,8 +235,9 @@ class RenderTests(unittest.TestCase):
         with self.assertRaises(ManifestPolicyError):
             render_manifest(self.names, SETTINGS, f"{self.names.image}:latest", "2026-12-03")
         good = render_manifest(self.names, SETTINGS, f"{self.names.image}@sha256:{'b' * 64}", "2026-12-03")
-        unpinned_proxy = good.replace(SETTINGS.proxy_image, "gcr.io/alloydb-connectors/alloydb-auth-proxy:latest")
-        self.assertTrue(any("IMMUTABLE_DIGEST" in e for e in lint.lint_service_manifest(unpinned_proxy)))
+        self.assertNotIn("alloydb-proxy", good)
+        no_tls = good.replace('value: "require"', 'value: "disable"')
+        self.assertTrue(any("DB_TLS_REQUIRED" in e for e in lint.lint_service_manifest(no_tls)))
         root_mount = good.replace(f"only-dir=tenants/{self.names.owner_slug}/{self.names.app_slug},", "")
         self.assertTrue(any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(root_mount)))
         cross_mount = good.replace(
@@ -245,7 +246,7 @@ class RenderTests(unittest.TestCase):
         )
         self.assertTrue(any("GCS_TENANT_MOUNT" in e for e in lint.lint_service_manifest(cross_mount)))
         with self.assertRaises(RuntimeError):
-            settings._pinned("VIBE_PROXY_IMAGE", "gcr.io/alloydb-connectors/alloydb-auth-proxy:latest")
+            settings._pinned("VIBE_PACK_IMAGE", "gcr.io/k8s-skaffold/pack:latest")
 
     def test_log_filter_rejects_injection(self):
         flt = gcp.service_log_filter("acme-vibe-housing", "us-central1", self.names.resource_id, "2026-12-04T00:00:00Z")
@@ -289,6 +290,7 @@ class RenderTests(unittest.TestCase):
 
     def test_gcp_build_lro_error_surfaces_build_failed_and_knative_put_copies_resource_version(self):
         import asyncio
+        import base64
         from vibe_publisher.cloud import BuildFailedError
 
         class DummyCreds:
@@ -299,6 +301,7 @@ class RenderTests(unittest.TestCase):
 
         adapter = gcp.GcpCloud(SETTINGS, credentials=DummyCreds())
         put_bodies: list[dict] = []
+        added_secrets: list[str] = []
 
         async def fake_call(method: str, url: str, **kw):
             if method == "POST" and url.endswith("/builds"):
@@ -318,6 +321,19 @@ class RenderTests(unittest.TestCase):
             if method == "PUT" and "/apis/serving.knative.dev/v1/" in url:
                 put_bodies.append(kw["json"])
                 return {}
+            if method == "GET" and url.endswith("/instances/primary"):
+                return {"pscInstanceConfig": {
+                    "pscDnsName": "abc123.us-central1.alloydb-psc.goog.",
+                    "pscAutoConnections": [{"status": "ACTIVE", "ipAddress": "10.129.0.15"}],
+                }}
+            if method == "GET" and ":access" in url:
+                legacy = f"postgresql://{self.names.db_runtime_role}:oldpw@127.0.0.1:5432/postgres?connect_timeout=35"
+                return {"payload": {"data": base64.b64encode(legacy.encode()).decode()}}
+            if method == "POST" and ":addVersion" in url:
+                added_secrets.append(base64.b64decode(kw["json"]["payload"]["data"]).decode())
+                return {}
+            if method == "GET" and f"/users/{self.names.db_runtime_role}" in url:
+                return {"name": self.names.db_runtime_role}
             return {}
 
         adapter._call = fake_call  # type: ignore[method-assign]
@@ -327,6 +343,18 @@ class RenderTests(unittest.TestCase):
                 image="us-central1-docker.pkg.dev/p/vibe-apps/x", labels={}, buildpacks=True,
             ))
         self.assertEqual(ctx.exception.log_tail, ["npm ERR! Missing script: start"])
+
+        # Re-publishing upgrades a legacy 127.0.0.1 secret to the direct PSC endpoint while keeping password.
+        asyncio.run(adapter.ensure_db_users(
+            self.names.resource_id,
+            runtime_role=self.names.db_runtime_role,
+            runtime_sa_email=self.names.runtime_sa_email,
+            db_url_secret=self.names.db_url_secret,
+        ))
+        self.assertEqual(
+            added_secrets,
+            [f"postgresql://{self.names.db_runtime_role}:oldpw@10.129.0.15:5432/postgres?connect_timeout=35"],
+        )
 
         manifest = render_manifest(self.names, SETTINGS, f"{self.names.image}@sha256:{'b' * 64}", "2026-12-07")
         url = asyncio.run(adapter.deploy_service(self.names.resource_id, manifest, exists=True))
@@ -338,7 +366,7 @@ class RenderTests(unittest.TestCase):
 
         plain_pw = manifest.replace(
             f'valueFrom:\n                secretKeyRef:\n                  name: "{self.names.db_url_secret}"\n                  key: "latest"',
-            'value: "postgresql://vrt_a_12345678:hunter2@127.0.0.1:5432/postgres?connect_timeout=35"',
+            'value: "postgresql://vrt_a_12345678:hunter2@10.129.0.15:5432/postgres?connect_timeout=35"',
         )
         self.assertTrue(any("PLAINTEXT_DB_PASSWORD" in e for e in lint.lint_service_manifest(plain_pw)))
 
@@ -346,7 +374,7 @@ class RenderTests(unittest.TestCase):
         CannotConnectNowError = type("CannotConnectNowError", (Exception,), {})
         PostgresSyntaxError = type("PostgresSyntaxError", (Exception,), {})
         self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(CannotConnectNowError("starting")))
-        self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(ConnectionRefusedError("5433")))
+        self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(ConnectionRefusedError("5432")))
         self.assertTrue(gcp.GcpCloud._is_transient_db_connect_error(TimeoutError("timeout")))
         self.assertFalse(gcp.GcpCloud._is_transient_db_connect_error(PostgresSyntaxError("syntax")))
         self.assertFalse(gcp.GcpCloud._is_transient_db_connect_error(ValueError("bad")))

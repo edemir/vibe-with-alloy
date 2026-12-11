@@ -10,10 +10,6 @@ from typing import Mapping
 from .identity import GCLOUD_CLI_AUDIENCE
 
 
-PROXY_IMAGE = (
-    "gcr.io/alloydb-connectors/alloydb-auth-proxy:1.18.0"
-    "@sha256:1afab4c04259edf4886b98f4a16e9a902664bf52a037821ecc79b3dc67d8896b"
-)
 BUILDPACKS_BUILDER = (
     "gcr.io/buildpacks/builder@sha256:0b2f3fcd8108f1a3a5f5d6bbf7fa49fbf139e35da937ad1827c7e91eb91673f3"
 )
@@ -52,7 +48,6 @@ class Settings:
     psc_dns_zone: str | None = None
     # Digest-pinned so a new upstream release can't change (or break) every app on its next
     # deploy. `housing/bootstrap.sh` operators bump these deliberately.
-    proxy_image: str = PROXY_IMAGE
     buildpacks_builder: str = BUILDPACKS_BUILDER
     pack_image: str = PACK_IMAGE
     prewarm_image: str = PREWARM_IMAGE
@@ -87,7 +82,6 @@ class Settings:
             allowed_audiences=audiences,
             team_share_principal=team,
             psc_dns_zone=env.get("VIBE_PSC_DNS_ZONE", "").strip() or None,
-            proxy_image=_pinned("VIBE_PROXY_IMAGE", env.get("VIBE_PROXY_IMAGE", PROXY_IMAGE)),
             buildpacks_builder=_pinned("VIBE_BUILDPACKS_BUILDER", env.get("VIBE_BUILDPACKS_BUILDER", BUILDPACKS_BUILDER)),
             pack_image=_pinned("VIBE_PACK_IMAGE", env.get("VIBE_PACK_IMAGE", PACK_IMAGE)),
             prewarm_image=_pinned("VIBE_PREWARM_IMAGE", env.get("VIBE_PREWARM_IMAGE", PREWARM_IMAGE)),

@@ -314,10 +314,8 @@ class GcpCloud:
             pass
         # PSC activates asynchronously (~40s) while build_image runs; _run_statements ensures DNS.
 
-    async def _ensure_psc_dns(self, resource_id: str) -> None:
-        """Waits for AlloyDB auto-PSC endpoint IP and writes the private A record for `pscDnsName`."""
-        if not self.s.psc_dns_zone:
-            return
+    async def _ensure_psc_dns(self, resource_id: str) -> str:
+        """Waits for AlloyDB auto-PSC endpoint IP, writes private DNS A record, returns PSC host."""
         inst_url = f"{ALLOYDB}/{self._cluster(resource_id)}/instances/primary"
         psc_dns, ip = "", ""
         deadline = time.monotonic() + 180
@@ -333,30 +331,44 @@ class GcpCloud:
             await asyncio.sleep(3)
         if not (psc_dns and ip):
             raise RuntimeError(f"AlloyDB PSC endpoint for {resource_id} did not become ACTIVE with an IP")
-        if not psc_dns.endswith("."):
-            psc_dns += "."
-        rr_base = f"{DNS}/projects/{self.s.project_id}/managedZones/{self.s.psc_dns_zone}/rrsets"
-        existing = await self._call("GET", f"{rr_base}/{_q(psc_dns)}/A", ok404=True)
-        if existing and existing.get("rrdatas") == [ip]:
-            return
-        body = {"name": psc_dns, "type": "A", "ttl": 30, "rrdatas": [ip]}
-        if existing:
-            await self._call("PATCH", f"{rr_base}/{_q(psc_dns)}/A", json=body)
-        else:
-            try:
-                await self._call("POST", rr_base, json=body)
-            except AlreadyExistsError:
-                pass
+        fqdn = psc_dns if psc_dns.endswith(".") else f"{psc_dns}."
+        if self.s.psc_dns_zone:
+            rr_base = f"{DNS}/projects/{self.s.project_id}/managedZones/{self.s.psc_dns_zone}/rrsets"
+            existing = await self._call("GET", f"{rr_base}/{_q(fqdn)}/A", ok404=True)
+            if not (existing and existing.get("rrdatas") == [ip]):
+                body = {"name": fqdn, "type": "A", "ttl": 30, "rrdatas": [ip]}
+                if existing:
+                    await self._call("PATCH", f"{rr_base}/{_q(fqdn)}/A", json=body)
+                else:
+                    try:
+                        await self._call("POST", rr_base, json=body)
+                    except AlreadyExistsError:
+                        pass
+            return fqdn.rstrip(".")
+        return ip
 
     async def ensure_db_users(
         self, resource_id: str, *, runtime_role: str, runtime_sa_email: str, db_url_secret: str
     ) -> None:
-        db_url = await self._ensure_secret(
+        psc_host = await self._ensure_psc_dns(resource_id)
+        # Ensure the Secret Manager container exists and reuse any existing runtime password
+        # while always keeping the direct PSC host in sync (e.g., upgrades from loopback proxy
+        # or recreated clusters get a new secret version pointing at the active PSC hostname).
+        existing = await self._ensure_secret(
             db_url_secret,
-            lambda: f"postgresql://{runtime_role}:{_gen_db_password()}@127.0.0.1:5432/postgres?connect_timeout=35",
+            lambda: f"postgresql://{runtime_role}:{_gen_db_password()}@{psc_host}:5432/postgres?connect_timeout=35",
             accessor_member=f"serviceAccount:{runtime_sa_email}",
         )
-        runtime_pw = urlparse(db_url).password or ""
+        parsed = urlparse(existing)
+        runtime_pw = parsed.password if parsed.username == runtime_role and parsed.password else _gen_db_password()
+        desired_url = f"postgresql://{runtime_role}:{runtime_pw}@{psc_host}:5432/postgres?connect_timeout=35"
+        if existing != desired_url:
+            encoded = base64.b64encode(desired_url.encode("utf-8")).decode("ascii")
+            await self._call(
+                "POST",
+                f"{SECRET_MANAGER}/{self._secret(db_url_secret)}:addVersion",
+                json={"payload": {"data": encoded}},
+            )
         base = f"{ALLOYDB}/{self._cluster(resource_id)}/users"
         if await self._call("GET", f"{base}/{_q(runtime_role)}", ok404=True) is None:
             try:
@@ -377,41 +389,47 @@ class GcpCloud:
             return True
         return type(exc).__name__ in {
             "CannotConnectNowError",
+            "ConnectionDoesNotExistError",
             "RefreshError",
         }
 
     async def _run_statements(self, resource_id: str, user: str, password: str,
                               statements: Sequence[Statement]) -> list[list[dict]]:
-        from google.cloud.alloydbconnector import AsyncConnector
+        import asyncpg
 
-        await self._ensure_psc_dns(resource_id)
-        uri = f"{self._cluster(resource_id)}/instances/primary"
+        psc_host = await self._ensure_psc_dns(resource_id)
         deadline = time.monotonic() + self._db_connect_timeout_s
         delay = self._db_connect_retry_delay_s
         while True:
             # Retry transient connect errors (fresh private DNS propagation / Express cold wake)
             # before opening any transaction; never retry SQL execution.
-            async with AsyncConnector(credentials=self.creds, enable_iam_auth=False, ip_type="PSC",
-                                      refresh_strategy="lazy") as connector:
+            try:
+                conn = await asyncpg.connect(
+                    host=psc_host,
+                    port=5432,
+                    user=user,
+                    password=password,
+                    database="postgres",
+                    ssl="require",
+                    timeout=35,
+                )
+            except Exception as exc:
+                if not self._is_transient_db_connect_error(exc) or time.monotonic() >= deadline:
+                    raise
+            else:
+                out: list[list[dict]] = []
                 try:
-                    conn = await connector.connect(uri, "asyncpg", user=user, password=password, db="postgres")
-                except Exception as exc:
-                    if not self._is_transient_db_connect_error(exc) or time.monotonic() >= deadline:
-                        raise
-                else:
-                    out: list[list[dict]] = []
-                    try:
-                        async with conn.transaction():
-                            for sql, args in statements:
-                                head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
-                                if args or head in {"SELECT", "WITH"}:
-                                    out.append([dict(r) for r in await conn.fetch(sql, *args)])
-                                else:  # simple-query protocol: multi-statement scripts allowed
-                                    await conn.execute(sql)
-                                    out.append([])
-                    finally:
-                        await conn.close()
-                    return out
+                    async with conn.transaction():
+                        for sql, args in statements:
+                            head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
+                            if args or head in {"SELECT", "WITH"}:
+                                out.append([dict(r) for r in await conn.fetch(sql, *args)])
+                            else:  # simple-query protocol: multi-statement scripts allowed
+                                await conn.execute(sql)
+                                out.append([])
+                finally:
+                    await conn.close()
+                return out
             await asyncio.sleep(delay)
             delay = min(delay * 1.25, 10.0)
 
@@ -431,65 +449,6 @@ class GcpCloud:
         if parsed.username != db_role or not parsed.password:
             raise RuntimeError(f"runtime credential secret mismatch for {resource_id}")
         return await self._run_statements(resource_id, db_role, parsed.password, statements)
-
-    async def wait_runtime_db_ready(
-        self, resource_id: str, *, runtime_sa_email: str, db_role: str, timeout_s: float = 300.0
-    ) -> None:
-        """Verifies a freshly granted runtime SA passes AlloyDB's IAM check end-to-end.
-
-        Impersonates `runtime_sa_email` (using `sa-vibe-publisher`'s scoped TokenCreator grant)
-        and runs `SELECT 1` over PSC with `AsyncConnector` — exercising the exact same
-        `roles/alloydb.client` + `roles/serviceusage.serviceUsageConsumer` + server-side
-        AlloyDB Auth Proxy IAM check path that the Cloud Run sidecar uses.
-        """
-        from google.auth import impersonated_credentials
-        from google.cloud.alloydbconnector import AsyncConnector
-
-        expected_role = runtime_sa_email.split("@", 1)[0].replace("-", "_")
-        if db_role != expected_role or db_role == "postgres":
-            raise ValueError("runtime DB readiness check must use the app's non-superuser runtime DB role")
-        db_url = await self._read_secret(f"{resource_id}--db-url")
-        parsed = urlparse(db_url or "")
-        if parsed.username != db_role or not parsed.password:
-            raise RuntimeError(f"runtime credential secret mismatch for {resource_id}")
-
-        await self._ensure_psc_dns(resource_id)
-        uri = f"{self._cluster(resource_id)}/instances/primary"
-        deadline = time.monotonic() + max(1.0, timeout_s)
-        delay = 4.0
-        consecutive_ok = 0
-        while True:
-            imp_creds = impersonated_credentials.Credentials(
-                source_credentials=self.creds,
-                target_principal=runtime_sa_email,
-                target_scopes=["https://www.googleapis.com/auth/cloud-platform"],
-                lifetime=300,
-            )
-            async with AsyncConnector(
-                credentials=imp_creds, enable_iam_auth=False, ip_type="PSC", refresh_strategy="lazy"
-            ) as connector:
-                try:
-                    conn = await connector.connect(
-                        uri, "asyncpg", user=db_role, password=parsed.password, db="postgres"
-                    )
-                    try:
-                        await conn.fetchval("SELECT 1")
-                    finally:
-                        await conn.close()
-                    consecutive_ok += 1
-                    if consecutive_ok >= 2:
-                        return
-                    await asyncio.sleep(2.0)
-                    continue
-                except Exception as exc:  # noqa: BLE001 - retry transient IAM/PSC propagation errors
-                    consecutive_ok = 0
-                    if time.monotonic() >= deadline:
-                        raise RuntimeError(
-                            f"runtime service account {runtime_sa_email} could not connect to AlloyDB "
-                            f"after {int(timeout_s)}s: {exc}"
-                        ) from exc
-            await asyncio.sleep(delay)
-            delay = min(delay * 1.25, 10.0)
 
     # ------------------------------------------------------------------ IAM & storage folders
     async def ensure_service_account(self, account_id: str, *, display_name: str, description: str) -> str:
